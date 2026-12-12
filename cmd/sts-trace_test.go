@@ -52,10 +52,15 @@ func (s *TestSuiteIAM) TestSTSTraceHasNoSecrets(c *check) {
 		c.Fatalf("Unable to attach policy: %v", err)
 	}
 
+	// HTTP events only: s3.* are TraceS3, sts.* TraceInternal. Publish drops
+	// an event when the channel is full, and the channel is read only after
+	// the requests; with TraceAll, the OS and storage events of an Erasure
+	// setup fill it first and the HTTP events are lost. Events without HTTP
+	// are not searched below anyway.
 	traceCh := make(chan madmin.TraceInfo, 1000)
 	traceCtx, traceCancel := context.WithCancel(ctx)
 	defer traceCancel()
-	if err := globalTrace.Subscribe(madmin.TraceAll, traceCh, traceCtx.Done(), nil); err != nil {
+	if err := globalTrace.Subscribe(madmin.TraceS3|madmin.TraceInternal, traceCh, traceCtx.Done(), nil); err != nil {
 		c.Fatalf("trace subscribe: %v", err)
 	}
 
