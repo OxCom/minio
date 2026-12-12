@@ -1,8 +1,8 @@
 apiVersion: v1
 description: High Performance Object Storage
 name: minio
-version: 5.4.10
-appVersion: RELEASE.2026-12-11T23-52-10Z.aursu.14
+version: 5.4.11
+appVersion: RELEASE.2026-12-12T17-34-29Z.aursu.15
 keywords:
   - minio
   - storage
