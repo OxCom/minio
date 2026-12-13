@@ -51,7 +51,9 @@ Lead A404 of the AIStor release notes, measured on aursu.15 (home KB article
 - Custom policies that list actions need `s3:ForceDeleteObject` added for
   users who should force-delete. The release text says so.
 - Bucket policies (anonymous access) that grant `s3:DeleteObject` no longer
-  allow an anonymous force-delete.
+  allow an anonymous force-delete (read in the code: the anonymous path of
+  `checkRequestAuthType` evaluates the bucket policy for the new action; not
+  measured).
 
 ## Tests
 
