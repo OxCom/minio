@@ -39,6 +39,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio-go/v7/pkg/tags"
 	"github.com/minio/minio/internal/bpool"
+	"github.com/minio/minio/internal/bucket/lifecycle"
 	"github.com/minio/minio/internal/cachevalue"
 	"github.com/minio/minio/internal/config/storageclass"
 	xioutil "github.com/minio/minio/internal/ioutil"
@@ -1143,6 +1144,46 @@ func (z *erasureServerPools) deletePrefix(ctx context.Context, bucket string, pr
 	return nil
 }
 
+// checkExpireAllVersions re-evaluates the bucket's lifecycle on the newest
+// version of object across all pools before a lifecycle expiry deletes
+// every version in every pool. The scanner evaluated the rule on one pool's
+// versions some time earlier; a newer version, here or in another pool, may
+// no longer match it. deletePrefix does not pass options down, so the
+// erasure set's own re-check is never reached.
+// See fork/notes/156-ilm-expire-all-versions.md.
+func (z *erasureServerPools) checkExpireAllVersions(ctx context.Context, bucket, object string) error {
+	lc, err := globalLifecycleSys.Get(bucket)
+	if err != nil && !errors.Is(err, BucketLifecycleNotFound{Bucket: bucket}) {
+		return err
+	}
+	if lc == nil {
+		return ObjectNotFound{Bucket: bucket, Object: object}
+	}
+	rcfg, err := globalBucketObjectLockSys.Get(bucket)
+	if err != nil {
+		return err
+	}
+	replcfg, err := getReplicationConfig(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	// The caller holds the write lock on object.
+	pinfo, _, err := z.getPoolInfoExistingWithOpts(ctx, bucket, object, ObjectOptions{NoLock: true})
+	if err != nil {
+		return err
+	}
+	if isErrReadQuorum(pinfo.Err) {
+		return InsufficientWriteQuorum{}
+	}
+	oi := pinfo.ObjInfo
+	oi.Name = decodeDirObject(oi.Name)
+	switch evalActionFromLifecycle(ctx, *lc, rcfg, replcfg, oi).Action {
+	case lifecycle.DeleteAllVersionsAction, lifecycle.DelMarkerDeleteAllVersionsAction:
+		return nil
+	}
+	return ObjectNotFound{Bucket: bucket, Object: object}
+}
+
 func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, object string, opts ObjectOptions) (objInfo ObjectInfo, err error) {
 	if err = checkDelObjArgs(ctx, bucket, object); err != nil {
 		return objInfo, err
@@ -1162,6 +1203,11 @@ func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, ob
 	defer lk.Unlock(lkctx)
 
 	if opts.DeletePrefix {
+		if opts.Expiration.Expire {
+			if err := z.checkExpireAllVersions(ctx, bucket, object); err != nil {
+				return ObjectInfo{}, err
+			}
+		}
 		return ObjectInfo{}, z.deletePrefix(ctx, bucket, object)
 	}
 
