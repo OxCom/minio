@@ -2746,6 +2746,23 @@ func (api objectAPIHandlers) DeleteObjectHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// A force-delete removes every version of the object and everything
+	// under "<object>/", so it is its own permission: s3:DeleteObject on the
+	// name says nothing about the versions or the keys below it. A version
+	// ID would be ignored, so it is refused (fork/notes/150-object-force-delete.md).
+	if opts.DeletePrefix {
+		if opts.VersionID != "" {
+			apiErr := errorCodes.ToAPIErr(ErrInvalidArgument)
+			apiErr.Description = "force-delete removes every version and cannot be combined with versionId"
+			writeErrorResponse(ctx, w, apiErr, r.URL)
+			return
+		}
+		if s3Error := checkRequestAuthType(ctx, r, policy.ForceDeleteObjectAction, bucket, object); s3Error != ErrNone {
+			writeErrorResponse(ctx, w, errorCodes.ToAPIErr(s3Error), r.URL)
+			return
+		}
+	}
+
 	rcfg, _ := globalBucketObjectLockSys.Get(bucket)
 	if rcfg.LockEnabled && opts.DeletePrefix {
 		apiErr := toAPIError(ctx, errInvalidArgument)
