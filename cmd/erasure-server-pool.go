@@ -645,15 +645,35 @@ func (z *erasureServerPools) getPoolIdx(ctx context.Context, bucket, object stri
 	}
 
 	idx = pinfo.Index
-	if isErrObjectNotFound(err) || pinfo.Err == nil {
+	if isErrObjectNotFound(err) {
 		// will generate a temp object
 		idx = z.getAvailablePoolIdx(ctx, bucket, object, size)
 		if idx < 0 {
 			return -1, toObjectErr(errDiskFull)
 		}
+		return idx, nil
+	}
+
+	// An existing object keeps its pool: a write to another pool leaves a
+	// second copy that deletes and lifecycle see separately. The free-space
+	// check applies to that pool. See fork/notes/152-pool-placement-existing.md.
+	if pinfo.Err == nil && !z.poolHasSpaceFor(ctx, idx, bucket, object, size) {
+		return -1, toObjectErr(errDiskFull)
 	}
 
 	return idx, nil
+}
+
+// poolHasSpaceFor reports whether the erasure set of pool idx that holds
+// object can store size more bytes, by the rule getServerPoolsAvailableSpace
+// applies to every pool.
+func (z *erasureServerPools) poolHasSpaceFor(ctx context.Context, idx int, bucket, object string, size int64) bool {
+	if isMinioMetaBucketName(bucket) {
+		return true
+	}
+	infos := getDiskInfos(ctx, z.serverPools[idx].getHashedSet(object).getDisks()...)
+	ok, err := hasSpaceFor(infos, size)
+	return err == nil && ok
 }
 
 func (z *erasureServerPools) Shutdown(ctx context.Context) error {
