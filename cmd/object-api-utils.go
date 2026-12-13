@@ -680,14 +680,18 @@ func partNumberToRangeSpec(oi ObjectInfo, partNumber int) *HTTPRangeSpec {
 		return nil
 	}
 
+	// Part numbers of a completed multipart object may have gaps
+	// (parts 1, 3, 5), so the part is found by its number, not by its
+	// position in oi.Parts. See fork/notes/158-part-number-lookup.md.
 	var start int64
-	end := int64(-1)
-	for i := 0; i < len(oi.Parts) && i < partNumber; i++ {
-		start = end + 1
-		end = start + oi.Parts[i].ActualSize - 1
+	for _, part := range oi.Parts {
+		if part.Number == partNumber {
+			return &HTTPRangeSpec{Start: start, End: start + part.ActualSize - 1}
+		}
+		start += part.ActualSize
 	}
 
-	return &HTTPRangeSpec{Start: start, End: end}
+	return nil
 }
 
 // Returns the compressed offset which should be skipped.
