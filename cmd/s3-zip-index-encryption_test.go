@@ -21,6 +21,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,6 +57,13 @@ func zipWithEntries(t *testing.T, names ...string) []byte {
 // putSSES3 stores data as an SSE-S3 object, as PutObjectHandler does.
 func putSSES3(ctx context.Context, t *testing.T, obj ObjectLayer, bucket, object string, data []byte) {
 	t.Helper()
+	putSSES3Meta(ctx, t, obj, bucket, object, data, nil, ObjectOptions{})
+}
+
+// putSSES3Meta is putSSES3 with user metadata (tags, Expires) and options
+// such as Versioned.
+func putSSES3Meta(ctx context.Context, t *testing.T, obj ObjectLayer, bucket, object string, data []byte, userDefined map[string]string, opts ObjectOptions) ObjectInfo {
+	t.Helper()
 	r := httptest.NewRequest(http.MethodPut, "/"+bucket+"/"+object, nil)
 	r.Header.Set(xhttp.AmzServerSideEncryption, xhttp.AmzEncryptionAES)
 	size := int64(len(data))
@@ -64,6 +72,7 @@ func putSSES3(ctx context.Context, t *testing.T, obj ObjectLayer, bucket, object
 		t.Fatal(err)
 	}
 	metadata := map[string]string{}
+	maps.Copy(metadata, userDefined)
 	reader, objectKey, err := EncryptRequest(hashReader, r, bucket, object, metadata)
 	if err != nil {
 		t.Fatal(err)
@@ -77,9 +86,12 @@ func putSSES3(ctx context.Context, t *testing.T, obj ObjectLayer, bucket, object
 		t.Fatal(err)
 	}
 	crypto.RemoveSensitiveEntries(metadata)
-	if _, err = obj.PutObject(ctx, bucket, object, pReader, ObjectOptions{UserDefined: metadata}); err != nil {
+	opts.UserDefined = metadata
+	oi, err := obj.PutObject(ctx, bucket, object, pReader, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return oi
 }
 
 // storedIndex returns the stored archive type and index of an object.
