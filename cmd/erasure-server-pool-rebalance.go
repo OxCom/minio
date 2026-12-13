@@ -32,10 +32,6 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/lithammer/shortuuid/v4"
 	"github.com/minio/madmin-go/v3"
-	"github.com/minio/minio/internal/bucket/lifecycle"
-	objectlock "github.com/minio/minio/internal/bucket/object/lock"
-	"github.com/minio/minio/internal/bucket/replication"
-	"github.com/minio/minio/internal/bucket/versioning"
 	"github.com/minio/minio/internal/hash"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/minio/minio/internal/logger"
@@ -536,34 +532,6 @@ func (set *erasureObjects) listObjectsToRebalance(ctx context.Context, bucketNam
 func (z *erasureServerPools) rebalanceBucket(ctx context.Context, bucket string, poolIdx int) (err error) {
 	ctx = logger.SetReqInfo(ctx, &logger.ReqInfo{})
 
-	var vc *versioning.Versioning
-	var lc *lifecycle.Lifecycle
-	var lr objectlock.Retention
-	var rcfg *replication.Config
-	if bucket != minioMetaBucket {
-		vc, err = globalBucketVersioningSys.Get(bucket)
-		if err != nil {
-			return err
-		}
-
-		// Check if the current bucket has a configured lifecycle policy
-		lc, err = globalLifecycleSys.Get(bucket)
-		if err != nil && !errors.Is(err, BucketLifecycleNotFound{Bucket: bucket}) {
-			return err
-		}
-
-		// Check if bucket is object locked.
-		lr, err = globalBucketObjectLockSys.Get(bucket)
-		if err != nil {
-			return err
-		}
-
-		rcfg, err = getReplicationConfig(ctx, bucket)
-		if err != nil {
-			return err
-		}
-	}
-
 	pool := z.serverPools[poolIdx]
 
 	const envRebalanceWorkers = "_MINIO_REBALANCE_WORKERS"
@@ -584,13 +552,7 @@ func (z *erasureServerPools) rebalanceBucket(ctx context.Context, bucket string,
 
 	for setIdx, set := range pool.sets {
 		filterLifecycle := func(bucket, object string, fi FileInfo) bool {
-			if lc == nil {
-				return false
-			}
-			versioned := vc != nil && vc.Versioned(object)
-			objInfo := fi.ToObjectInfo(bucket, object, versioned)
-
-			evt := evalActionFromLifecycle(ctx, *lc, lr, rcfg, objInfo)
+			objInfo, evt := evalLifecycleOnMove(ctx, bucket, object, fi)
 			if evt.Action.Delete() {
 				globalExpiryState.enqueueByDays(objInfo, evt, lcEventSrc_Rebal)
 				return true
