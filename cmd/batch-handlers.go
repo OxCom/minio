@@ -308,6 +308,74 @@ func (r *BatchJobReplicateV1) copyWithMultipartfromSource(ctx context.Context, a
 	return err
 }
 
+// skipRemoteObject reports whether StartFromSource leaves an object of the
+// remote source out of the job. The tag and metadata filters select, as in
+// the local-source job (selectObj in Start): an object is replicated only
+// when one of them matches. See fork/notes/154-batch-remote-filter.md.
+func (r *BatchJobReplicateV1) skipRemoteObject(oi ObjectInfo) bool {
+	if r.Flags.Filter.OlderThan > 0 && time.Since(oi.ModTime) < r.Flags.Filter.OlderThan.D() {
+		// skip all objects that are newer than specified older duration
+		return true
+	}
+
+	if r.Flags.Filter.NewerThan > 0 && time.Since(oi.ModTime) >= r.Flags.Filter.NewerThan.D() {
+		// skip all objects that are older than specified newer duration
+		return true
+	}
+
+	if !r.Flags.Filter.CreatedAfter.IsZero() && r.Flags.Filter.CreatedAfter.After(oi.ModTime) {
+		// skip all objects that are created before the specified time.
+		return true
+	}
+
+	if !r.Flags.Filter.CreatedBefore.IsZero() && r.Flags.Filter.CreatedBefore.Before(oi.ModTime) {
+		// skip all objects that are created after the specified time.
+		return true
+	}
+
+	if len(r.Flags.Filter.Tags) != 0 {
+		// Only parse object tags if tags filter is specified.
+		tagMap := map[string]string{}
+		tagStr := oi.UserTags
+		if len(tagStr) != 0 {
+			t, err := tags.ParseObjectTags(tagStr)
+			if err != nil {
+				return true
+			}
+			tagMap = t.ToMap()
+		}
+		for _, kv := range r.Flags.Filter.Tags {
+			for t, v := range tagMap {
+				if kv.Match(BatchJobKV{Key: t, Value: v}) {
+					return false
+				}
+			}
+		}
+
+		// None of the provided tags filter match skip the object
+		return true
+	}
+
+	if len(r.Flags.Filter.Metadata) != 0 {
+		for _, kv := range r.Flags.Filter.Metadata {
+			for k, v := range oi.UserDefined {
+				if !stringsHasPrefixFold(k, "x-amz-meta-") && !isStandardHeader(k) {
+					continue
+				}
+				// We only need to match x-amz-meta or standardHeaders
+				if kv.Match(BatchJobKV{Key: k, Value: v}) {
+					return false
+				}
+			}
+		}
+
+		// None of the provided metadata filters match skip the object.
+		return true
+	}
+
+	return false
+}
+
 // StartFromSource starts the batch replication job from remote source, resumes if there was a pending job via "job.ID"
 func (r *BatchJobReplicateV1) StartFromSource(ctx context.Context, api ObjectLayer, job BatchJobRequest) error {
 	ri := &batchJobInfo{
@@ -337,65 +405,7 @@ func (r *BatchJobReplicateV1) StartFromSource(ctx context.Context, api ObjectLay
 	isMetadata := len(r.Flags.Filter.Metadata) != 0
 	isStorageClassOnly := len(r.Flags.Filter.Metadata) == 1 && strings.EqualFold(r.Flags.Filter.Metadata[0].Key, xhttp.AmzStorageClass)
 
-	skip := func(oi ObjectInfo) (ok bool) {
-		if r.Flags.Filter.OlderThan > 0 && time.Since(oi.ModTime) < r.Flags.Filter.OlderThan.D() {
-			// skip all objects that are newer than specified older duration
-			return true
-		}
-
-		if r.Flags.Filter.NewerThan > 0 && time.Since(oi.ModTime) >= r.Flags.Filter.NewerThan.D() {
-			// skip all objects that are older than specified newer duration
-			return true
-		}
-
-		if !r.Flags.Filter.CreatedAfter.IsZero() && r.Flags.Filter.CreatedAfter.After(oi.ModTime) {
-			// skip all objects that are created before the specified time.
-			return true
-		}
-
-		if !r.Flags.Filter.CreatedBefore.IsZero() && r.Flags.Filter.CreatedBefore.Before(oi.ModTime) {
-			// skip all objects that are created after the specified time.
-			return true
-		}
-
-		if hasTags {
-			// Only parse object tags if tags filter is specified.
-			tagMap := map[string]string{}
-			tagStr := oi.UserTags
-			if len(tagStr) != 0 {
-				t, err := tags.ParseObjectTags(tagStr)
-				if err != nil {
-					return false
-				}
-				tagMap = t.ToMap()
-			}
-			for _, kv := range r.Flags.Filter.Tags {
-				for t, v := range tagMap {
-					if kv.Match(BatchJobKV{Key: t, Value: v}) {
-						return true
-					}
-				}
-			}
-
-			// None of the provided tags filter match skip the object
-			return false
-		}
-
-		for _, kv := range r.Flags.Filter.Metadata {
-			for k, v := range oi.UserDefined {
-				if !stringsHasPrefixFold(k, "x-amz-meta-") && !isStandardHeader(k) {
-					continue
-				}
-				// We only need to match x-amz-meta or standardHeaders
-				if kv.Match(BatchJobKV{Key: k, Value: v}) {
-					return true
-				}
-			}
-		}
-
-		// None of the provided filters match
-		return false
-	}
+	skip := r.skipRemoteObject
 
 	u, err := url.Parse(r.Source.Endpoint)
 	if err != nil {
