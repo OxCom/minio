@@ -21,7 +21,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/url"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -33,85 +32,6 @@ import (
 	xhttp "github.com/minio/minio/internal/http"
 	"github.com/minio/minio/internal/mcontext"
 )
-
-// traceRedactedQueryKeys names the query parameters whose values are
-// secrets: the signature and session token of a presigned URL (V4 and V2),
-// and the password and identity tokens STS takes in the query. A trace
-// subscriber needs only admin:ServerTrace, so it must not get what would let
-// it act as another caller (note 142). Lower case.
-var traceRedactedQueryKeys = map[string]struct{}{
-	"x-amz-signature":      {},
-	"x-amz-security-token": {},
-	"signature":            {},
-	"ldappassword":         {},
-	"webidentitytoken":     {},
-	"token":                {},
-}
-
-// redactTraceQuery replaces the values of the parameters in
-// traceRedactedQueryKeys with *REDACTED*, keeping the rest of the raw query
-// as it came.
-func redactTraceQuery(rawQuery string) string {
-	if rawQuery == "" {
-		return rawQuery
-	}
-	params := strings.Split(rawQuery, "&")
-	for i, param := range params {
-		rawKey, _, hasValue := strings.Cut(param, "=")
-		if !hasValue {
-			continue
-		}
-		key := strings.TrimPrefix(rawKey, "?")
-		if unescaped, err := url.QueryUnescape(key); err == nil {
-			key = unescaped
-		}
-		if _, ok := traceRedactedQueryKeys[strings.ToLower(key)]; ok {
-			params[i] = rawKey + "=*REDACTED*"
-		}
-	}
-	return strings.Join(params, "&")
-}
-
-// redactTraceHeaders replaces secrets in the request headers of a trace: the
-// signature of an Authorization header (the rest names the access key and
-// the signed headers, which a trace is for), a bearer token whole, the
-// session token, and SSE-C keys (note 142).
-func redactTraceHeaders(h http.Header) {
-	if auth := h.Get(xhttp.Authorization); auth != "" {
-		h.Set(xhttp.Authorization, redactAuthorization(auth))
-	}
-	for _, name := range []string{
-		xhttp.AmzSecurityToken,
-		xhttp.AmzServerSideEncryptionCustomerKey,
-		xhttp.AmzServerSideEncryptionCopyCustomerKey,
-	} {
-		if h.Get(name) != "" {
-			h.Set(name, "*REDACTED*")
-		}
-	}
-}
-
-// redactAuthorization keeps the access key and the signed headers of a V4
-// or V2 signature and drops the signature; any other scheme is dropped
-// whole, scheme name kept.
-func redactAuthorization(auth string) string {
-	switch {
-	case strings.HasPrefix(auth, signV4Algorithm+" "):
-		if i := strings.Index(auth, "Signature="); i >= 0 {
-			return auth[:i] + "Signature=*REDACTED*"
-		}
-		return signV4Algorithm + " *REDACTED*"
-	case strings.HasPrefix(auth, signV2Algorithm+" "):
-		if i := strings.LastIndex(auth, ":"); i >= 0 {
-			return auth[:i] + ":*REDACTED*"
-		}
-		return signV2Algorithm + " *REDACTED*"
-	}
-	if scheme, _, ok := strings.Cut(auth, " "); ok {
-		return scheme + " *REDACTED*"
-	}
-	return "*REDACTED*"
-}
 
 // getOpName sanitizes the operation name for mc
 func getOpName(name string) (op string) {
@@ -169,7 +89,7 @@ func httpTracerMiddleware(h http.Handler) http.Handler {
 
 		// Calculate input body size with headers
 		reqHeaders := r.Header.Clone()
-		redactTraceHeaders(reqHeaders)
+		xhttp.RedactHeaders(reqHeaders)
 		reqHeaders.Set("Host", r.Host)
 		if len(r.TransferEncoding) == 0 {
 			reqHeaders.Set("Content-Length", strconv.Itoa(int(r.ContentLength)))
@@ -217,7 +137,7 @@ func httpTracerMiddleware(h http.Handler) http.Handler {
 					Time:     reqStartTime,
 					Proto:    r.Proto,
 					Method:   r.Method,
-					RawQuery: redactTraceQuery(r.URL.RawQuery),
+					RawQuery: xhttp.RedactQuery(r.URL.RawQuery),
 					Client:   handlers.GetSourceIP(r),
 					Headers:  reqHeaders,
 					Path:     reqPath,
