@@ -225,10 +225,22 @@ func (r *BatchJobKeyRotateV1) KeyRotate(ctx context.Context, api ObjectLayer, ob
 	oi.metadataOnly = true
 	oi.keyRotation = true
 	maps.Copy(oi.UserDefined, encMetadata)
+	// UserDefined comes without tags and Expires (cleanMetadata), and the
+	// metadata-only copy writes it as the whole metadata; put them back.
+	// MTime keeps the version's place among the versions: with "now" an
+	// older version would rise above a newer delete marker.
+	// See fork/notes/153-key-rotate-metadata.md.
+	if oi.UserTags != "" {
+		oi.UserDefined[xhttp.AmzObjectTagging] = oi.UserTags
+	}
+	if !oi.Expires.IsZero() {
+		oi.UserDefined["expires"] = oi.Expires.UTC().Format(http.TimeFormat)
+	}
 	if _, err := api.CopyObject(ctx, r.Bucket, oi.Name, r.Bucket, oi.Name, oi, ObjectOptions{
 		VersionID: oi.VersionID,
 	}, ObjectOptions{
 		VersionID: oi.VersionID,
+		MTime:     oi.ModTime,
 		NoLock:    true,
 	}); err != nil {
 		return err
