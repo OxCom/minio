@@ -50,15 +50,24 @@ func ToEntry(w http.ResponseWriter, r *http.Request, reqClaims map[string]any, d
 	entry.ReqHost = r.Host
 	entry.ReqPath = r.URL.Path
 
+	// Secrets in the query and the headers are redacted: whoever reads the
+	// audit sink must not get the caller's or a node's credentials
+	// (fork/notes/149-audit-credentials.md).
 	q := r.URL.Query()
 	reqQuery := make(map[string]string, len(q))
 	for k, v := range q {
+		if xhttp.IsSecretQueryKey(k) {
+			reqQuery[k] = "*REDACTED*"
+			continue
+		}
 		reqQuery[k] = strings.Join(v, ",")
 	}
 	entry.ReqQuery = reqQuery
 
-	reqHeader := make(map[string]string, len(r.Header))
-	for k, v := range r.Header {
+	h := r.Header.Clone()
+	xhttp.RedactHeaders(h)
+	reqHeader := make(map[string]string, len(h))
+	for k, v := range h {
 		reqHeader[k] = strings.Join(v, ",")
 	}
 	entry.ReqHeader = reqHeader
