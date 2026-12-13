@@ -49,3 +49,15 @@ same way.
 - This pull request changes `Dockerfile.release`, so `release-image.yml`
   builds the image, checks the version stamp and logs in to the console
   through Keycloak on it.
+
+## Re-pins since this note
+
+Each re-pin is only a new digest in `Dockerfile.release`; this list keeps
+them in one place.
+
+| Date | Old digest | New digest | Found by |
+|---|---|---|---|
+| 2026-12-13 | `56beb286…` (not found at 22:48 UTC) | `sha256:5a63da5cd911d7d257180778b664e5dc6af2cda4d6c97488be4c3c5a70216a99` (amd64 `37990d8a…`, arm64 `19419ae7…`) | checklist item 5 before aursu.16 |
+
+aursu/mc `Dockerfile.release` has the same stale pin; it is bumped with
+the next aursu/mc release.
