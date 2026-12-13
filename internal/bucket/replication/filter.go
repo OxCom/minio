@@ -125,14 +125,15 @@ func (f *Filter) TestTags(userTags string) bool {
 		return false
 	}
 
-	// Both filter and object have tags, find a match,
-	// skip this object otherwise
+	// Every tag of the filter must be on the object: And combines its
+	// predicates, as in S3 and in lifecycle filters.
+	// See fork/notes/155-replication-and-filter.md.
 	for k, cv := range f.cachedTags {
 		v, ok := tagsMap[k]
-		if ok && v == cv {
-			return true
+		if !ok || v != cv {
+			return false
 		}
 	}
 
-	return false
+	return true
 }
