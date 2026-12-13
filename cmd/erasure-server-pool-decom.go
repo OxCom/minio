@@ -33,9 +33,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio/internal/bucket/lifecycle"
-	objectlock "github.com/minio/minio/internal/bucket/object/lock"
 	"github.com/minio/minio/internal/bucket/replication"
-	"github.com/minio/minio/internal/bucket/versioning"
 	"github.com/minio/minio/internal/hash"
 	"github.com/minio/minio/internal/logger"
 	"github.com/minio/pkg/v3/console"
@@ -741,6 +739,38 @@ func (set *erasureObjects) listObjectsToDecommission(ctx context.Context, bi dec
 	return err
 }
 
+// evalLifecycleOnMove evaluates the bucket's lifecycle, as configured now,
+// on a version that decommission or rebalance is about to move. A version
+// it expires is not moved, and the source copy is removed once the rest of
+// the object has moved; with a configuration read once at the start of a
+// bucket, a rule removed or narrowed during a run of hours kept dropping
+// versions it no longer expires. On any error the version is moved.
+// See fork/notes/157-decom-lifecycle-current.md.
+func evalLifecycleOnMove(ctx context.Context, bucket, object string, fi FileInfo) (ObjectInfo, lifecycle.Event) {
+	none := lifecycle.Event{Action: lifecycle.NoneAction}
+	if bucket == minioMetaBucket {
+		return ObjectInfo{}, none
+	}
+	lc, err := globalLifecycleSys.Get(bucket)
+	if err != nil || lc == nil {
+		return ObjectInfo{}, none
+	}
+	vc, err := globalBucketVersioningSys.Get(bucket)
+	if err != nil {
+		return ObjectInfo{}, none
+	}
+	lr, err := globalBucketObjectLockSys.Get(bucket)
+	if err != nil {
+		return ObjectInfo{}, none
+	}
+	rcfg, err := getReplicationConfig(ctx, bucket)
+	if err != nil {
+		return ObjectInfo{}, none
+	}
+	objInfo := fi.ToObjectInfo(bucket, object, vc != nil && vc.Versioned(object))
+	return objInfo, evalActionFromLifecycle(ctx, *lc, lr, rcfg, objInfo)
+}
+
 func (z *erasureServerPools) decommissionPool(ctx context.Context, idx int, pool *erasureSets, bi decomBucketInfo) error {
 	ctx = logger.SetReqInfo(ctx, &logger.ReqInfo{})
 
@@ -760,28 +790,8 @@ func (z *erasureServerPools) decommissionPool(ctx context.Context, idx int, pool
 		return err
 	}
 
-	var vc *versioning.Versioning
-	var lc *lifecycle.Lifecycle
-	var lr objectlock.Retention
 	var rcfg *replication.Config
 	if bi.Name != minioMetaBucket {
-		vc, err = globalBucketVersioningSys.Get(bi.Name)
-		if err != nil {
-			return err
-		}
-
-		// Check if the current bucket has a configured lifecycle policy
-		lc, err = globalLifecycleSys.Get(bi.Name)
-		if err != nil && !errors.Is(err, BucketLifecycleNotFound{Bucket: bi.Name}) {
-			return err
-		}
-
-		// Check if bucket is object locked.
-		lr, err = globalBucketObjectLockSys.Get(bi.Name)
-		if err != nil {
-			return err
-		}
-
 		rcfg, err = getReplicationConfig(ctx, bi.Name)
 		if err != nil {
 			return err
@@ -790,13 +800,7 @@ func (z *erasureServerPools) decommissionPool(ctx context.Context, idx int, pool
 
 	for setIdx, set := range pool.sets {
 		filterLifecycle := func(bucket, object string, fi FileInfo) bool {
-			if lc == nil {
-				return false
-			}
-			versioned := vc != nil && vc.Versioned(object)
-			objInfo := fi.ToObjectInfo(bucket, object, versioned)
-
-			evt := evalActionFromLifecycle(ctx, *lc, lr, rcfg, objInfo)
+			objInfo, evt := evalLifecycleOnMove(ctx, bucket, object, fi)
 			switch {
 			case evt.Action.DeleteRestored(): // if restored copy has expired, delete it synchronously
 				applyExpiryOnTransitionedObject(ctx, z, objInfo, evt, lcEventSrc_Decom)
@@ -1123,42 +1127,8 @@ func (z *erasureServerPools) checkAfterDecom(ctx context.Context, idx int) error
 	pool := z.serverPools[idx]
 	for _, set := range pool.sets {
 		for _, bi := range buckets {
-			var vc *versioning.Versioning
-			var lc *lifecycle.Lifecycle
-			var lr objectlock.Retention
-			var rcfg *replication.Config
-			if bi.Name != minioMetaBucket {
-				vc, err = globalBucketVersioningSys.Get(bi.Name)
-				if err != nil {
-					return err
-				}
-
-				// Check if the current bucket has a configured lifecycle policy
-				lc, err = globalLifecycleSys.Get(bi.Name)
-				if err != nil && !errors.Is(err, BucketLifecycleNotFound{Bucket: bi.Name}) {
-					return err
-				}
-
-				// Check if bucket is object locked.
-				lr, err = globalBucketObjectLockSys.Get(bi.Name)
-				if err != nil {
-					return err
-				}
-
-				rcfg, err = getReplicationConfig(ctx, bi.Name)
-				if err != nil {
-					return err
-				}
-			}
-
 			filterLifecycle := func(bucket, object string, fi FileInfo) bool {
-				if lc == nil {
-					return false
-				}
-				versioned := vc != nil && vc.Versioned(object)
-				objInfo := fi.ToObjectInfo(bucket, object, versioned)
-
-				evt := evalActionFromLifecycle(ctx, *lc, lr, rcfg, objInfo)
+				objInfo, evt := evalLifecycleOnMove(ctx, bucket, object, fi)
 				switch {
 				case evt.Action.DeleteRestored(): // if restored copy has expired,delete it synchronously
 					applyExpiryOnTransitionedObject(ctx, z, objInfo, evt, lcEventSrc_Decom)
