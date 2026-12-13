@@ -248,7 +248,9 @@ func checkPreconditions(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 
 	// Check if the part number is correct.
-	if opts.PartNumber > 1 {
+	// Part 1 is checked too when the object has parts: its numbering
+	// may start above 1. See fork/notes/158-part-number-lookup.md.
+	if opts.PartNumber > 1 || (opts.PartNumber == 1 && len(objInfo.Parts) > 0) {
 		partFound := false
 		for _, pi := range objInfo.Parts {
 			if pi.Number == opts.PartNumber {
