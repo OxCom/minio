@@ -25,6 +25,7 @@ import (
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/minio/minio/internal/cachevalue"
+	"github.com/puzpuzpuz/xsync/v3"
 )
 
 const (
@@ -62,7 +63,10 @@ func storeDataUsageInBackend(ctx context.Context, objAPI ObjectLayer, dui <-chan
 	}
 }
 
-var prefixUsageCache = cachevalue.New[map[string]uint64]()
+// prefixUsageCache holds one cached prefix usage per bucket. A single cache
+// for all buckets served the first bucket's prefixes to every later caller,
+// whatever bucket it asked for (fork/notes/151-prefix-usage-per-bucket.md).
+var prefixUsageCache = xsync.NewMapOf[string, *cachevalue.Cache[map[string]uint64]]()
 
 // loadPrefixUsageFromBackend returns prefix usages found in passed buckets
 //
@@ -74,40 +78,41 @@ func loadPrefixUsageFromBackend(ctx context.Context, objAPI ObjectLayer, bucket 
 		return map[string]uint64{}, nil
 	}
 
-	cache := dataUsageCache{}
+	c, _ := prefixUsageCache.LoadOrCompute(bucket, func() *cachevalue.Cache[map[string]uint64] {
+		return cachevalue.NewFromFunc(30*time.Second,
+			// No need to fail upon Update() error, fallback to old value.
+			cachevalue.Opts{ReturnLastGood: true, NoWait: true},
+			func(ctx context.Context) (map[string]uint64, error) {
+				cache := dataUsageCache{}
+				m := make(map[string]uint64)
+				for _, pool := range z.serverPools {
+					for _, er := range pool.sets {
+						// Load bucket usage prefixes
+						ctx, done := context.WithTimeout(ctx, 2*time.Second)
+						ok := cache.load(ctx, er, bucket+slashSeparator+dataUsageCacheName) == nil
+						done()
+						if ok {
+							root := cache.find(bucket)
+							if root == nil {
+								// We dont have usage information for this bucket in this
+								// set, go to the next set
+								continue
+							}
 
-	prefixUsageCache.InitOnce(30*time.Second,
-		// No need to fail upon Update() error, fallback to old value.
-		cachevalue.Opts{ReturnLastGood: true, NoWait: true},
-		func(ctx context.Context) (map[string]uint64, error) {
-			m := make(map[string]uint64)
-			for _, pool := range z.serverPools {
-				for _, er := range pool.sets {
-					// Load bucket usage prefixes
-					ctx, done := context.WithTimeout(ctx, 2*time.Second)
-					ok := cache.load(ctx, er, bucket+slashSeparator+dataUsageCacheName) == nil
-					done()
-					if ok {
-						root := cache.find(bucket)
-						if root == nil {
-							// We dont have usage information for this bucket in this
-							// set, go to the next set
-							continue
-						}
-
-						for id, usageInfo := range cache.flattenChildrens(*root) {
-							prefix := decodeDirObject(strings.TrimPrefix(id, bucket+slashSeparator))
-							// decodeDirObject to avoid any __XLDIR__ objects
-							m[prefix] += uint64(usageInfo.Size)
+							for id, usageInfo := range cache.flattenChildrens(*root) {
+								prefix := decodeDirObject(strings.TrimPrefix(id, bucket+slashSeparator))
+								// decodeDirObject to avoid any __XLDIR__ objects
+								m[prefix] += uint64(usageInfo.Size)
+							}
 						}
 					}
 				}
-			}
-			return m, nil
-		},
-	)
+				return m, nil
+			},
+		)
+	})
 
-	return prefixUsageCache.GetWithCtx(ctx)
+	return c.GetWithCtx(ctx)
 }
 
 func loadDataUsageFromBackend(ctx context.Context, objAPI ObjectLayer) (DataUsageInfo, error) {
