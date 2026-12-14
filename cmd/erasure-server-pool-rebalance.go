@@ -513,6 +513,7 @@ func (set *erasureObjects) listObjectsToRebalance(ctx context.Context, bucketNam
 		disks:          disks,
 		bucket:         bucketName,
 		recursive:      true,
+		descendObjects: true, // "k/child" under an object "k" must move too (fork/notes/162-nested-keys.md)
 		forwardTo:      "",
 		minDisks:       listingQuorum,
 		reportNotFound: false,

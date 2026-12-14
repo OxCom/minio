@@ -724,6 +724,7 @@ func (set *erasureObjects) listObjectsToDecommission(ctx context.Context, bi dec
 		bucket:         bi.Name,
 		path:           bi.Prefix,
 		recursive:      true,
+		descendObjects: true, // "k/child" under an object "k" must move too (fork/notes/162-nested-keys.md)
 		forwardTo:      "",
 		minDisks:       listingQuorum,
 		reportNotFound: false,

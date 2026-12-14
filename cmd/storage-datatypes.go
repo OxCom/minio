@@ -37,6 +37,11 @@ type DeleteOptions struct {
 	UndoWrite bool `msg:"u"`
 	// OldDataDir of the previous object
 	OldDataDir string `msg:"o,omitempty"` // old data dir used only when to revert a rename()
+	// KeepNested: with Recursive, when path is an object's directory
+	// (it holds xl.meta), delete the object but keep the directories of
+	// objects nested under its name ("k/child" under "k").
+	// See fork/notes/162-nested-keys.md.
+	KeepNested bool `msg:"kn,omitempty"`
 }
 
 // BaseOptions represents common options for all Storage API calls

@@ -1914,7 +1914,10 @@ func (er erasureObjects) commitRenameDataDir(ctx context.Context, bucket, object
 	return reduceWriteQuorumErrs(ctx, g.Wait(), objectOpIgnoredErrs, writeQuorum)
 }
 
-func (er erasureObjects) deletePrefix(ctx context.Context, bucket, prefix string) error {
+// deletePrefix deletes prefix and everything under it. With objectOnly,
+// prefix is an exact object: objects nested under its name are kept
+// (fork/notes/162-nested-keys.md).
+func (er erasureObjects) deletePrefix(ctx context.Context, bucket, prefix string, objectOnly bool) error {
 	disks := er.getDisks()
 	// Assume (N/2 + 1) quorum for Delete()
 	// this is a theoretical assumption such that
@@ -1931,8 +1934,9 @@ func (er erasureObjects) deletePrefix(ctx context.Context, bucket, prefix string
 				return nil
 			}
 			return disks[index].Delete(ctx, bucket, prefix, DeleteOptions{
-				Recursive: true,
-				Immediate: true,
+				Recursive:  true,
+				Immediate:  true,
+				KeepNested: objectOnly,
 			})
 		}, index)
 	}
@@ -2038,7 +2042,7 @@ func (er erasureObjects) DeleteObject(ctx context.Context, bucket, object string
 			}
 		} // Delete marker and any latest that qualifies shall be expired permanently.
 
-		return ObjectInfo{}, toObjectErr(er.deletePrefix(ctx, bucket, object), bucket, object)
+		return ObjectInfo{}, toObjectErr(er.deletePrefix(ctx, bucket, object, opts.DeletePrefixObject), bucket, object)
 	}
 
 	storageDisks := er.getDisks()

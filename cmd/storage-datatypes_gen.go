@@ -778,7 +778,7 @@ func (z *DeleteOptions) DecodeMsg(dc *msgp.Reader) (err error) {
 		err = msgp.WrapError(err)
 		return
 	}
-	var zb0001Mask uint8 /* 1 bits */
+	var zb0001Mask uint8 /* 2 bits */
 	_ = zb0001Mask
 	for zb0001 > 0 {
 		zb0001--
@@ -836,6 +836,13 @@ func (z *DeleteOptions) DecodeMsg(dc *msgp.Reader) (err error) {
 				return
 			}
 			zb0001Mask |= 0x1
+		case "kn":
+			z.KeepNested, err = dc.ReadBool()
+			if err != nil {
+				err = msgp.WrapError(err, "KeepNested")
+				return
+			}
+			zb0001Mask |= 0x2
 		default:
 			err = dc.Skip()
 			if err != nil {
@@ -845,22 +852,30 @@ func (z *DeleteOptions) DecodeMsg(dc *msgp.Reader) (err error) {
 		}
 	}
 	// Clear omitted fields.
-	if (zb0001Mask & 0x1) == 0 {
-		z.OldDataDir = ""
+	if zb0001Mask != 0x3 {
+		if (zb0001Mask & 0x1) == 0 {
+			z.OldDataDir = ""
+		}
+		if (zb0001Mask & 0x2) == 0 {
+			z.KeepNested = false
+		}
 	}
-
 	return
 }
 
 // EncodeMsg implements msgp.Encodable
 func (z *DeleteOptions) EncodeMsg(en *msgp.Writer) (err error) {
 	// check for omitted fields
-	zb0001Len := uint32(5)
-	var zb0001Mask uint8 /* 5 bits */
+	zb0001Len := uint32(6)
+	var zb0001Mask uint8 /* 6 bits */
 	_ = zb0001Mask
 	if z.OldDataDir == "" {
 		zb0001Len--
 		zb0001Mask |= 0x10
+	}
+	if z.KeepNested == false {
+		zb0001Len--
+		zb0001Mask |= 0x20
 	}
 	// variable map header, size zb0001Len
 	err = en.Append(0x80 | uint8(zb0001Len))
@@ -923,6 +938,18 @@ func (z *DeleteOptions) EncodeMsg(en *msgp.Writer) (err error) {
 				return
 			}
 		}
+		if (zb0001Mask & 0x20) == 0 { // if not omitted
+			// write "kn"
+			err = en.Append(0xa2, 0x6b, 0x6e)
+			if err != nil {
+				return
+			}
+			err = en.WriteBool(z.KeepNested)
+			if err != nil {
+				err = msgp.WrapError(err, "KeepNested")
+				return
+			}
+		}
 	}
 	return
 }
@@ -931,12 +958,16 @@ func (z *DeleteOptions) EncodeMsg(en *msgp.Writer) (err error) {
 func (z *DeleteOptions) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
 	// check for omitted fields
-	zb0001Len := uint32(5)
-	var zb0001Mask uint8 /* 5 bits */
+	zb0001Len := uint32(6)
+	var zb0001Mask uint8 /* 6 bits */
 	_ = zb0001Mask
 	if z.OldDataDir == "" {
 		zb0001Len--
 		zb0001Mask |= 0x10
+	}
+	if z.KeepNested == false {
+		zb0001Len--
+		zb0001Mask |= 0x20
 	}
 	// variable map header, size zb0001Len
 	o = append(o, 0x80|uint8(zb0001Len))
@@ -962,6 +993,11 @@ func (z *DeleteOptions) MarshalMsg(b []byte) (o []byte, err error) {
 			o = append(o, 0xa1, 0x6f)
 			o = msgp.AppendString(o, z.OldDataDir)
 		}
+		if (zb0001Mask & 0x20) == 0 { // if not omitted
+			// string "kn"
+			o = append(o, 0xa2, 0x6b, 0x6e)
+			o = msgp.AppendBool(o, z.KeepNested)
+		}
 	}
 	return
 }
@@ -976,7 +1012,7 @@ func (z *DeleteOptions) UnmarshalMsg(bts []byte) (o []byte, err error) {
 		err = msgp.WrapError(err)
 		return
 	}
-	var zb0001Mask uint8 /* 1 bits */
+	var zb0001Mask uint8 /* 2 bits */
 	_ = zb0001Mask
 	for zb0001 > 0 {
 		zb0001--
@@ -1034,6 +1070,13 @@ func (z *DeleteOptions) UnmarshalMsg(bts []byte) (o []byte, err error) {
 				return
 			}
 			zb0001Mask |= 0x1
+		case "kn":
+			z.KeepNested, bts, err = msgp.ReadBoolBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "KeepNested")
+				return
+			}
+			zb0001Mask |= 0x2
 		default:
 			bts, err = msgp.Skip(bts)
 			if err != nil {
@@ -1043,17 +1086,21 @@ func (z *DeleteOptions) UnmarshalMsg(bts []byte) (o []byte, err error) {
 		}
 	}
 	// Clear omitted fields.
-	if (zb0001Mask & 0x1) == 0 {
-		z.OldDataDir = ""
+	if zb0001Mask != 0x3 {
+		if (zb0001Mask & 0x1) == 0 {
+			z.OldDataDir = ""
+		}
+		if (zb0001Mask & 0x2) == 0 {
+			z.KeepNested = false
+		}
 	}
-
 	o = bts
 	return
 }
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *DeleteOptions) Msgsize() (s int) {
-	s = 1 + 12 + 1 + 2 + msgp.BoolSize + 2 + msgp.BoolSize + 2 + msgp.BoolSize + 2 + msgp.StringPrefixSize + len(z.OldDataDir)
+	s = 1 + 12 + 1 + 2 + msgp.BoolSize + 2 + msgp.BoolSize + 2 + msgp.BoolSize + 2 + msgp.StringPrefixSize + len(z.OldDataDir) + 3 + msgp.BoolSize
 	return
 }
 

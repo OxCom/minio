@@ -1135,9 +1135,14 @@ func (z *erasureServerPools) PutObject(ctx context.Context, bucket string, objec
 	return z.serverPools[idx].PutObject(ctx, bucket, object, data, opts)
 }
 
-func (z *erasureServerPools) deletePrefix(ctx context.Context, bucket string, prefix string) error {
+// deletePrefix deletes prefix in every pool. With objectOnly (the caller's
+// DeletePrefixObject), prefix is an exact object: each pool deletes it in
+// its hashed set and keeps objects nested under its name. Without it, every
+// erasure set deletes the prefix and all under it (force-delete).
+// See fork/notes/162-nested-keys.md.
+func (z *erasureServerPools) deletePrefix(ctx context.Context, bucket string, prefix string, objectOnly bool) error {
 	for _, pool := range z.serverPools {
-		if _, err := pool.DeleteObject(ctx, bucket, prefix, ObjectOptions{DeletePrefix: true}); err != nil {
+		if _, err := pool.DeleteObject(ctx, bucket, prefix, ObjectOptions{DeletePrefix: true, DeletePrefixObject: objectOnly}); err != nil {
 			return err
 		}
 	}
@@ -1216,7 +1221,7 @@ func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, ob
 				return ObjectInfo{}, err
 			}
 		}
-		return ObjectInfo{}, z.deletePrefix(ctx, bucket, object)
+		return ObjectInfo{}, z.deletePrefix(ctx, bucket, object, opts.DeletePrefixObject)
 	}
 
 	gopts := opts
