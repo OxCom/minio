@@ -3138,6 +3138,15 @@ func (z *erasureServerPools) DecomTieredObject(ctx context.Context, bucket, obje
 		ctx = lkctx.Context()
 		defer ns.Unlock(lkctx)
 		opts.NoLock = true
+		// The target set compares with its copy and then writes; a client
+		// write there takes only that set's lock. See
+		// fork/notes/164-review13-data-movement.md.
+		var unlock func()
+		ctx, unlock, err = z.lockOtherPools(ctx, bucket, object)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	idx, err := z.getPoolIdxNoLock(ctx, bucket, object, fi.Size)
 	if err != nil {

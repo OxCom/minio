@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/minio/minio/internal/bucket/lifecycle"
 	"github.com/minio/minio/internal/bucket/versioning"
 )
 
@@ -198,4 +199,90 @@ func TestDecomKeepsNewerCopy(t *testing.T) {
 			t.Errorf("pool 1 serves %q, want new-data", got)
 		}
 	})
+
+	t.Run("tiered version", func(t *testing.T) {
+		const bucket, key = "unver", "tiered.txt"
+		b := newDecomNewerBench(t, bucket, "")
+		b.drain()
+		if _, err := b.z.PutObject(t.Context(), bucket, key, b.reader("new-data"), ObjectOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		// The version decommissionPool moves when its data is in a tier.
+		moved := FileInfo{
+			Volume:              bucket,
+			Name:                key,
+			ModTime:             old,
+			Size:                8,
+			TransitionStatus:    lifecycle.TransitionComplete,
+			TransitionedObjName: "tier/" + key,
+			TransitionTier:      "WARM",
+			Metadata:            map[string]string{},
+		}
+		err := b.z.DecomTieredObject(t.Context(), bucket, key, moved, ObjectOptions{
+			VersionID:    nullVersionID,
+			MTime:        old,
+			SrcPoolIdx:   0,
+			DataMovement: true,
+		})
+		if !isDataMovementSuperseded(err) {
+			t.Errorf("move: err = %v, want a superseded DataMovementOverwriteErr", err)
+		}
+		if got := b.pool1Body(bucket, key); got != "new-data" {
+			t.Errorf("pool 1 serves %q, want new-data", got)
+		}
+	})
+}
+
+// setVersioning changes the bucket's versioning status.
+func (b *decomNewerBench) setVersioning(bucket, status string) {
+	b.t.Helper()
+	vcfg := versioning.Versioning{Status: versioning.State(status)}
+	vcfgXML, err := xml.Marshal(vcfg)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	meta := BucketMetadata{Name: bucket, Created: time.Now()}
+	meta.VersioningConfigXML, meta.VersioningConfigUpdatedAt, meta.versioningConfig = vcfgXML, time.Now(), &vcfg
+	globalBucketMetadataSys.Set(bucket, meta)
+}
+
+// A multipart version moved by decommission is compared with the target's
+// copy of the same version, not with its null version: a newer null
+// version written after the drain began must not make decommission drop
+// an older version. See fork/notes/164-review13-data-movement.md.
+func TestDecomMultipartVersionKeepsItsID(t *testing.T) {
+	const bucket, key = "mpver", "big.bin"
+	b := newDecomNewerBench(t, bucket, string(versioning.Enabled))
+	p0, p1 := b.z.serverPools[0], b.z.serverPools[1]
+	old := time.Now().Add(-10 * time.Minute)
+
+	up, err := p0.NewMultipartUpload(t.Context(), bucket, key, ObjectOptions{Versioned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi, err := p0.PutObjectPart(t.Context(), bucket, key, up.UploadID, 1, b.reader("old-version"), ObjectOptions{Versioned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := p0.CompleteMultipartUpload(t.Context(), bucket, key, up.UploadID,
+		[]CompletePart{{PartNumber: 1, ETag: pi.ETag}}, ObjectOptions{Versioned: true, MTime: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.setVersioning(bucket, string(versioning.Suspended))
+	b.drain()
+	if _, err := b.z.PutObject(t.Context(), bucket, key, b.reader("new-null"), ObjectOptions{VersionSuspended: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.z.decommissionPool(t.Context(), 0, p0, decomBucketInfo{Name: bucket}); err != nil {
+		t.Fatalf("decommissionPool: %v", err)
+	}
+
+	if _, err := p1.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: v1.VersionID}); err != nil {
+		t.Errorf("version %s on pool 1: %v", v1.VersionID, err)
+	}
+	if _, err := p1.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: nullVersionID}); err != nil {
+		t.Errorf("null version on pool 1: %v", err)
+	}
 }

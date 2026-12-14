@@ -2630,7 +2630,11 @@ func (er erasureObjects) restoreTransitionedObject(ctx context.Context, bucket s
 }
 
 // DecomTieredObject - moves tiered object to another pool during decommissioning.
+// The caller holds the object's locks in every pool (z.DecomTieredObject).
 func (er erasureObjects) DecomTieredObject(ctx context.Context, bucket, object string, fi FileInfo, opts ObjectOptions) error {
+	if err := er.dataMovementSuperseded(ctx, bucket, object, opts); err != nil {
+		return err
+	}
 	if opts.UserDefined == nil {
 		opts.UserDefined = make(map[string]string)
 	}
