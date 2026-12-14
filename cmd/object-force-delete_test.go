@@ -187,7 +187,7 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 
 	// The audit entry names the key deleted, not the resource checked for
 	// the keys under it (fork/notes/166-review13-force-delete.md).
-	audited := auditObjects(c, ctx)
+	audited := auditObjects(ctx, c)
 	put("audited/a")
 	if code := forceDelete(s.client, "audited", ""); code != "" {
 		c.Fatalf("root force-delete of \"audited\": got %q, want success", code)
@@ -208,7 +208,7 @@ type auditAPIEntry struct {
 // auditObjects sends the audit log to a test webhook until the test ends.
 // The function it returns waits for an entry of the API and returns the
 // object that entry names.
-func auditObjects(c *check, ctx context.Context) func(api string) string {
+func auditObjects(ctx context.Context, c *check) func(api string) string {
 	c.Helper()
 	var mu sync.Mutex
 	var entries []auditAPIEntry
