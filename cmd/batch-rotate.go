@@ -20,6 +20,7 @@ package cmd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -36,6 +37,8 @@ import (
 	"github.com/minio/minio/internal/kms"
 	"github.com/minio/pkg/v3/env"
 	"github.com/minio/pkg/v3/workers"
+	"github.com/minio/pkg/v3/xtime"
+	"gopkg.in/yaml.v3"
 )
 
 // keyrotate:
@@ -122,13 +125,36 @@ func (e BatchJobKeyRotateEncryption) Validate() error {
 
 // BatchKeyRotateFilter holds all the filters currently supported for batch replication
 type BatchKeyRotateFilter struct {
-	NewerThan     time.Duration `yaml:"newerThan,omitempty" json:"newerThan"`
-	OlderThan     time.Duration `yaml:"olderThan,omitempty" json:"olderThan"`
-	CreatedAfter  time.Time     `yaml:"createdAfter,omitempty" json:"createdAfter"`
-	CreatedBefore time.Time     `yaml:"createdBefore,omitempty" json:"createdBefore"`
-	Tags          []BatchJobKV  `yaml:"tags,omitempty" json:"tags"`
-	Metadata      []BatchJobKV  `yaml:"metadata,omitempty" json:"metadata"`
-	KMSKeyID      string        `yaml:"kmskeyid" json:"kmskey"`
+	NewerThan     xtime.Duration `yaml:"newerThan,omitempty" json:"newerThan"`
+	OlderThan     xtime.Duration `yaml:"olderThan,omitempty" json:"olderThan"`
+	CreatedAfter  time.Time      `yaml:"createdAfter,omitempty" json:"createdAfter"`
+	CreatedBefore time.Time      `yaml:"createdBefore,omitempty" json:"createdBefore"`
+	Tags          []BatchJobKV   `yaml:"tags,omitempty" json:"tags"`
+	Metadata      []BatchJobKV   `yaml:"metadata,omitempty" json:"metadata"`
+	KMSKeyID      string         `yaml:"kmskeyid" json:"kmskey"`
+}
+
+// UnmarshalYAML also takes the key ID as "kmskey", the name in the
+// template that `mc batch generate <alias> keyrotate` prints. The job is
+// not decoded strictly: without this, "kmskey" was dropped and the job
+// rotated every object. See fork/notes/168-keyrotate-template.md.
+func (f *BatchKeyRotateFilter) UnmarshalYAML(value *yaml.Node) error {
+	type filter BatchKeyRotateFilter
+	var aux struct {
+		filter `yaml:",inline"`
+		KMSKey string `yaml:"kmskey"`
+	}
+	if err := value.Decode(&aux); err != nil {
+		return err
+	}
+	if aux.KMSKey != "" {
+		if aux.KMSKeyID != "" && aux.KMSKeyID != aux.KMSKey {
+			return errors.New("filter: kmskey and kmskeyid name different keys")
+		}
+		aux.KMSKeyID = aux.KMSKey
+	}
+	*f = BatchKeyRotateFilter(aux.filter)
+	return nil
 }
 
 // BatchKeyRotateNotification success or failure notification endpoint for each job attempts
@@ -288,12 +314,12 @@ func (r *BatchJobKeyRotateV1) Start(ctx context.Context, api ObjectLayer, job Ba
 	rnd := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	selectObj := func(info FileInfo) (ok bool) {
-		if r.Flags.Filter.OlderThan > 0 && time.Since(info.ModTime) < r.Flags.Filter.OlderThan {
+		if r.Flags.Filter.OlderThan > 0 && time.Since(info.ModTime) < r.Flags.Filter.OlderThan.D() {
 			// skip all objects that are newer than specified older duration
 			return false
 		}
 
-		if r.Flags.Filter.NewerThan > 0 && time.Since(info.ModTime) >= r.Flags.Filter.NewerThan {
+		if r.Flags.Filter.NewerThan > 0 && time.Since(info.ModTime) >= r.Flags.Filter.NewerThan.D() {
 			// skip all objects that are older than specified newer duration
 			return false
 		}
