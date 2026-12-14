@@ -801,10 +801,21 @@ func (de DataMovementOverwriteErr) Error() string {
 	if de.VersionID != "" {
 		objInfoStr = fmt.Sprintf("%s version-id=%s", objInfoStr, de.VersionID)
 	}
+	if de.Err != nil {
+		return fmt.Sprintf("invalid data movement operation, %v for %s", de.Err, objInfoStr)
+	}
 	return fmt.Sprintf("invalid data movement operation, source and destination pool are the same for %s", objInfoStr)
 }
 
 func isDataMovementOverWriteErr(err error) bool {
 	var de DataMovementOverwriteErr
 	return errors.As(err, &de)
+}
+
+// isDataMovementSuperseded: the destination of a moved version already held
+// a newer copy, so the version is done with, not skipped: its source copy
+// can go (fork/notes/161-decom-keeps-newer.md).
+func isDataMovementSuperseded(err error) bool {
+	var de DataMovementOverwriteErr
+	return errors.As(err, &de) && de.Err == errDataMovementSuperseded
 }
