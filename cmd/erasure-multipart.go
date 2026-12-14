@@ -1450,7 +1450,11 @@ func (er erasureObjects) CompleteMultipartUpload(ctx context.Context, bucket str
 		defer lk.Unlock(lkctx)
 	}
 
-	if err := er.dataMovementSuperseded(ctx, bucket, object, opts); err != nil {
+	// The moved version's ID is the upload's: the caller sets it on
+	// NewMultipartUpload, not here.
+	movedOpts := opts
+	movedOpts.VersionID = fi.VersionID
+	if err := er.dataMovementSuperseded(ctx, bucket, object, movedOpts); err != nil {
 		return ObjectInfo{}, err
 	}
 
