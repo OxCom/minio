@@ -231,9 +231,12 @@ func auditObjects(ctx context.Context, c *check) func(api string) string {
 		c.Fatal(err)
 	}
 	cfg := logtarget.Config{
-		Enabled:     true,
-		Name:        "force-delete-test",
-		Endpoint:    endpoint,
+		Enabled:  true,
+		Name:     "force-delete-test",
+		Endpoint: endpoint,
+		// Without a queue the channel is unbuffered, and an entry that
+		// arrives while the previous one is being posted is dropped.
+		QueueSize:   1000,
 		HTTPTimeout: 5 * time.Second,
 		LogOnceIf:   func(context.Context, error, string, ...any) {},
 	}
