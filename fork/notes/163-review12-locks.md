@@ -73,6 +73,15 @@ Both were found by review 12. The reviewer's PoC tests reproduced them on
   with pool 0, fewer than its quorum, the pool is locked; with more, it
   is skipped, because its writes already wait for `z.NewNSLock`. A pool
   whose servers are down is locked with what answers, as any lock is.
+- A pool that finished a decommission and whose servers are switched
+  off before the restart that removes it is locked like any other:
+  every expiry of all versions and every moved delete marker fails
+  after the lock timeout until that restart. Review 13 (F6, home KB
+  `workspace/minio-fork/review-13-verification.md`).
+- A pool that shares fewer lock servers with the ones already held than
+  its quorum is locked; with one of its own servers down it may not get
+  the lock, and the operation fails until the server is back, although
+  no write could take the lock either (F6).
 - Force-delete of a prefix is not locked per pool. It removes keys in
   every erasure set, so no single object lock covers it.
 

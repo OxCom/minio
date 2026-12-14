@@ -19,8 +19,12 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/minio/minio/internal/dsync"
 )
 
 // A lifecycle all-versions expiry waits for a write in progress in another
@@ -73,5 +77,114 @@ func TestExpireAllVersionsWaitsForOtherPool(t *testing.T) {
 	}
 	if n := countVersions(t, z, 1, bucket, object, v1.VersionID); n != 0 {
 		t.Errorf("expired version left after the write finished")
+	}
+}
+
+// namedLocker is a lock server standing for one node: sets on the same
+// node share it.
+type namedLocker struct {
+	*localLocker
+	name string
+}
+
+func (n *namedLocker) String() string { return n.name }
+
+func nodeLockers(names ...string) []dsync.NetLocker {
+	out := make([]dsync.NetLocker, len(names))
+	for i, name := range names {
+		out[i] = &namedLocker{localLocker: newLocker(), name: "http://" + name + ":9000"}
+	}
+	return out
+}
+
+// lockTestPool is a pool whose sets use the given lock servers.
+func lockTestPool(idx int, setLockers ...[]dsync.NetLocker) *erasureSets {
+	pool := &erasureSets{
+		poolIndex:        idx,
+		setCount:         len(setLockers),
+		distributionAlgo: formatErasureVersionV3DistributionAlgoV3,
+		deploymentID:     uuid.New(),
+	}
+	ns := newNSLock(true)
+	for i, lockers := range setLockers {
+		pool.sets = append(pool.sets, &erasureObjects{
+			poolIndex:  idx,
+			setIndex:   i,
+			nsMutex:    ns,
+			getLockers: func() ([]dsync.NetLocker, string) { return lockers, "owner" },
+		})
+	}
+	return pool
+}
+
+// lockOtherPoolsWithin runs lockOtherPools under z.NewNSLock, as
+// DeleteObject does, with the given time limit, and releases both.
+func lockOtherPoolsWithin(t *testing.T, z *erasureServerPools, object string, limit time.Duration) error {
+	t.Helper()
+	lk := z.NewNSLock("bkt", object)
+	lkctx, err := lk.GetLock(t.Context(), globalOperationTimeout)
+	if err != nil {
+		t.Fatalf("z.NewNSLock: %v", err)
+	}
+	defer lk.Unlock(lkctx)
+	ctx, cancel := context.WithTimeout(lkctx.Context(), limit)
+	defer cancel()
+	_, unlock, err := z.lockOtherPools(ctx, "bkt", object)
+	if unlock != nil {
+		unlock()
+	}
+	return err
+}
+
+// Two pools after pool 0 on the same nodes: the second is covered by the
+// lock taken on the first, not locked again. See
+// fork/notes/167-review13-pool-locks.md.
+func TestLockOtherPoolsSharedLockServers(t *testing.T) {
+	defer func(dist bool) { globalIsDistErasure = dist }(globalIsDistErasure)
+	globalIsDistErasure = true
+
+	pool0 := nodeLockers("n1", "n2", "n3", "n4")
+	pools12 := nodeLockers("n5", "n6", "n7", "n8")
+	z := &erasureServerPools{serverPools: []*erasureSets{
+		lockTestPool(0, pool0), lockTestPool(1, pools12), lockTestPool(2, pools12),
+	}}
+	if err := lockOtherPoolsWithin(t, z, "obj", 2*time.Second); err != nil {
+		t.Fatalf("lockOtherPools: %v", err)
+	}
+}
+
+// A write in progress in pool 0's second set, on other nodes than its
+// first set, holds back the lock. See fork/notes/167-review13-pool-locks.md.
+func TestLockOtherPoolsPool0OtherSet(t *testing.T) {
+	defer func(dist bool) { globalIsDistErasure = dist }(globalIsDistErasure)
+	globalIsDistErasure = true
+
+	pool0 := lockTestPool(0, nodeLockers("n1", "n2", "n3", "n4"), nodeLockers("n5", "n6", "n7", "n8"))
+	for _, pools := range [][]*erasureSets{
+		{pool0},
+		{pool0, lockTestPool(1, nodeLockers("n9", "n10", "n11", "n12"))},
+	} {
+		t.Run(fmt.Sprintf("%d pools", len(pools)), func(t *testing.T) {
+			z := &erasureServerPools{serverPools: pools}
+			var object string
+			for i := range 100 {
+				if name := fmt.Sprintf("key-%d", i); pool0.getHashedSetIndex(name) == 1 {
+					object = name
+					break
+				}
+			}
+			write := pool0.getHashedSet(object).NewNSLock("bkt", object)
+			wctx, err := write.GetLock(t.Context(), globalOperationTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lockOtherPoolsWithin(t, z, object, time.Second); err == nil {
+				t.Errorf("lockOtherPools got the lock while a write held pool 0's set 1")
+			}
+			write.Unlock(wctx)
+			if err := lockOtherPoolsWithin(t, z, object, 2*time.Second); err != nil {
+				t.Errorf("lockOtherPools after the write: %v", err)
+			}
+		})
 	}
 }
