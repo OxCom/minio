@@ -42,6 +42,7 @@ import (
 	"github.com/minio/minio/internal/bucket/lifecycle"
 	"github.com/minio/minio/internal/cachevalue"
 	"github.com/minio/minio/internal/config/storageclass"
+	"github.com/minio/minio/internal/dsync"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/minio/minio/internal/logger"
 	"github.com/minio/pkg/v3/sync/errgroup"
@@ -1197,17 +1198,20 @@ func (z *erasureServerPools) checkExpireAllVersions(ctx context.Context, bucket,
 	return ObjectNotFound{Bucket: bucket, Object: object}
 }
 
-// lockOtherPools locks object in the pools after pool 0, for a caller that
-// holds z.NewNSLock. That lock is taken in pool 0, and a write to another
-// pool takes only that pool's lock, so the two do not exclude each other
-// unless the pools share lock servers. A pool is locked here when they do
-// not: always on a single node, where each pool has its own lock map; in a
-// distributed setup when the pool's own lockers outside pool 0's can grant
-// a write lock without them. Otherwise a write to that pool already waits
-// for z.NewNSLock, and locking it again would wait for ourselves.
-// Pools are locked in order. See fork/notes/163-review12-locks.md.
+// lockOtherPools locks object in its erasure set of every pool, for a
+// caller that holds z.NewNSLock. That lock is taken in pool 0's first set,
+// and a write takes only its own set's lock, so the two do not exclude
+// each other unless the sets share lock servers. A set is locked here when
+// they do not: on a single node in every pool after pool 0, each of which
+// has its own lock map (pool 0's sets share one); in a distributed setup,
+// pool 0 included, when the set's lockers outside those already held can
+// grant a write lock without them. Otherwise a write to that set already
+// waits for a lock we hold, and locking it again would wait for ourselves.
+// Pools are locked in order. See fork/notes/163-review12-locks.md and
+// fork/notes/167-review13-pool-locks.md.
 func (z *erasureServerPools) lockOtherPools(ctx context.Context, bucket, object string) (context.Context, func(), error) {
 	var held map[string]struct{}
+	first := 1
 	if globalIsDistErasure {
 		lockers, _ := z.serverPools[0].sets[0].getLockers()
 		held = make(map[string]struct{}, len(lockers))
@@ -1216,6 +1220,7 @@ func (z *erasureServerPools) lockOtherPools(ctx context.Context, bucket, object 
 				held[l.String()] = struct{}{}
 			}
 		}
+		first = 0
 	}
 	var unlocks []func()
 	unlock := func() {
@@ -1223,10 +1228,11 @@ func (z *erasureServerPools) lockOtherPools(ctx context.Context, bucket, object 
 			unlocks[i]()
 		}
 	}
-	for _, pool := range z.serverPools[1:] {
+	for _, pool := range z.serverPools[first:] {
 		set := pool.getHashedSet(object)
+		var lockers []dsync.NetLocker
 		if held != nil {
-			lockers, _ := set.getLockers()
+			lockers, _ = set.getLockers()
 			free := 0
 			for _, l := range lockers {
 				if l == nil {
@@ -1254,6 +1260,11 @@ func (z *erasureServerPools) lockOtherPools(ctx context.Context, bucket, object 
 		}
 		ctx = lkctx.Context()
 		unlocks = append(unlocks, func() { lk.Unlock(lkctx) })
+		for _, l := range lockers {
+			if l != nil {
+				held[l.String()] = struct{}{}
+			}
+		}
 	}
 	return ctx, unlock, nil
 }
@@ -1278,8 +1289,9 @@ func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, ob
 
 	// A lifecycle expiry re-checks the newest version and then deletes
 	// every version, and a moved delete marker must not land over a newer
-	// write: both must exclude a write to any pool, not only pool 0.
-	if len(z.serverPools) > 1 && ((opts.DeletePrefix && opts.Expiration.Expire) || opts.DataMovement) {
+	// write: both must exclude a write to any erasure set, not only pool
+	// 0's first.
+	if (len(z.serverPools) > 1 || globalIsDistErasure) && ((opts.DeletePrefix && opts.Expiration.Expire) || opts.DataMovement) {
 		var unlock func()
 		ctx, unlock, err = z.lockOtherPools(ctx, bucket, object)
 		if err != nil {
