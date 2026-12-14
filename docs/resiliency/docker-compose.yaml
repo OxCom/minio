@@ -9,6 +9,11 @@ x-minio-common: &minio-common
     - "9001"
   environment:
     MINIO_CI_CD: 1
+    # The image names root credential files that are not there, and
+    # without credentials the server refuses to start on the defaults
+    # (fork/notes/173-root-credential-files.md): set them explicitly.
+    MINIO_ROOT_USER: minioadmin
+    MINIO_ROOT_PASSWORD: minioadmin
   healthcheck:
     test: ["CMD", "mc", "ready", "local"]
     interval: 5s

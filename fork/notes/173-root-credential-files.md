@@ -64,6 +64,14 @@ These were weighed with Alexander, who chose this variant.
 - **Other `*_FILE` variables.** `MINIO_KMS_SECRET_KEY_FILE` and
   `MINIO_CONFIG_ENV_FILE` are unchanged.
 
+## Test setup changed
+
+`docs/resiliency/docker-compose.yaml` started the image with no
+credentials and logged in as `minioadmin`: case C1 of the live check. It now
+sets `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` to `minioadmin` explicitly. The
+upgrade test sets its credentials in `buildscripts/upgrade-tests/minio.env`
+and is unchanged.
+
 ## Tests
 
 - **Unit test.** `cmd/common-main_test.go`, `Test_readCredentialFile`:
