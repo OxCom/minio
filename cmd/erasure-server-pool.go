@@ -1288,10 +1288,12 @@ func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, ob
 	defer lk.Unlock(lkctx)
 
 	// A lifecycle expiry re-checks the newest version and then deletes
-	// every version, and a moved delete marker must not land over a newer
-	// write: both must exclude a write to any erasure set, not only pool
-	// 0's first.
-	if (len(z.serverPools) > 1 || globalIsDistErasure) && ((opts.DeletePrefix && opts.Expiration.Expire) || opts.DataMovement) {
+	// every version, a batch expiry deletes every version, and a moved
+	// delete marker must not land over a newer write: all must exclude a
+	// write to any erasure set, not only pool 0's first. Not for
+	// .minio.sys: see fork/notes/170-review14-batch-expire-locks.md.
+	expireAll := opts.DeletePrefix && (opts.Expiration.Expire || (opts.DeletePrefixObject && !isMinioMetaBucketName(bucket)))
+	if (len(z.serverPools) > 1 || globalIsDistErasure) && (expireAll || opts.DataMovement) {
 		var unlock func()
 		ctx, unlock, err = z.lockOtherPools(ctx, bucket, object)
 		if err != nil {

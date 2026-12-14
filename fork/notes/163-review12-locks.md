@@ -76,9 +76,11 @@ Both were found by review 12. The reviewer's PoC tests reproduced them on
   whose servers are down is locked with what answers, as any lock is.
 - A pool that finished a decommission and whose servers are switched
   off before the restart that removes it is locked like any other:
-  every expiry of all versions and every moved delete marker fails
-  after the lock timeout until that restart. Review 13 (F6, home KB
-  `workspace/minio-fork/review-13-verification.md`).
+  every lifecycle or batch expiry of all versions, every moved delete
+  marker and every moved tiered version fails after the lock timeout
+  until that restart. Review 13 (F6, home KB
+  `workspace/minio-fork/review-13-verification.md`) and review 14 (F6,
+  `review-14-verification.md`).
 - A pool that shares fewer lock servers with the ones already held than
   its quorum is locked; with one of its own servers down it may not get
   the lock, and the operation fails until the server is back, although

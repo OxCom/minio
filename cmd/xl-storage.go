@@ -2641,13 +2641,19 @@ func (s *xlStorage) Delete(ctx context.Context, volume string, path string, dele
 // directories, which have UUID names; any other directory belongs to a
 // nested object. The object itself need not be there: on another pool, or
 // after an earlier delete, dirPath may hold nested objects only. It reports
-// false, and deletes nothing, when nothing is nested in dirPath: the caller
-// then deletes the whole directory as before. See
-// fork/notes/162-nested-keys.md and fork/notes/165-review13-nested-keys.md.
+// false, and deletes nothing, when nothing is nested in dirPath or dirPath
+// is not there: the caller then deletes the whole directory as before. Any
+// other error of reading dirPath is returned: whether a nested key is there
+// is unknown. See fork/notes/162-nested-keys.md,
+// fork/notes/165-review13-nested-keys.md and
+// fork/notes/171-review14-nested-read-error.md.
 func (s *xlStorage) deleteObjectKeepNested(dirPath string, immediate bool) (bool, error) {
 	entries, err := readDir(dirPath)
 	if err != nil {
-		return false, nil
+		if errors.Is(err, errFileNotFound) {
+			return false, nil
+		}
+		return true, err
 	}
 	nested := false
 	for _, e := range entries {
