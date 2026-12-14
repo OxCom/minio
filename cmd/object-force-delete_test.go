@@ -20,11 +20,20 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio/internal/logger"
+	logtarget "github.com/minio/minio/internal/logger/target/http"
+	xnet "github.com/minio/pkg/v3/net"
 )
 
 // TestObjectForceDelete: an object DELETE with x-minio-force-delete removes
@@ -151,6 +160,13 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 	if n := versions("dir/"); n != 1 {
 		c.Fatalf("dir/ after a refused force-delete: %d versions, want 1", n)
 	}
+	// The same with the name "dir/" (fork/notes/166-review13-force-delete.md).
+	if code := forceDelete(single, "dir/", ""); code != "AccessDenied" {
+		c.Fatalf("force-delete of \"dir/\" with an Allow on the single key: got %q, want AccessDenied", code)
+	}
+	if n := versions("dir/"); n != 1 {
+		c.Fatalf("dir/ after a refused force-delete of \"dir/\": %d versions, want 1", n)
+	}
 
 	// Root (s3:*) keeps force-delete of a prefix.
 	if code := forceDelete(s.client, "keep", ""); code != "" {
@@ -167,5 +183,80 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 	}
 	if n := versions("trail/"); n != 0 {
 		c.Fatalf("trail/ after root force-delete: %d versions, want 0", n)
+	}
+
+	// The audit entry names the key deleted, not the resource checked for
+	// the keys under it (fork/notes/166-review13-force-delete.md).
+	audited := auditObjects(ctx, c)
+	put("audited/a")
+	if code := forceDelete(s.client, "audited", ""); code != "" {
+		c.Fatalf("root force-delete of \"audited\": got %q, want success", code)
+	}
+	if got := audited("DeleteObject"); got != "audited" {
+		c.Fatalf("audit entry of a force-delete names %q, want \"audited\"", got)
+	}
+}
+
+// auditAPIEntry is the part of an audit entry the tests read.
+type auditAPIEntry struct {
+	API struct {
+		Name   string `json:"name"`
+		Object string `json:"object"`
+	} `json:"api"`
+}
+
+// auditObjects sends the audit log to a test webhook until the test ends.
+// The function it returns waits for an entry of the API and returns the
+// object that entry names.
+func auditObjects(ctx context.Context, c *check) func(api string) string {
+	c.Helper()
+	var mu sync.Mutex
+	var entries []auditAPIEntry
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		dec := json.NewDecoder(bytes.NewReader(body))
+		for {
+			var e auditAPIEntry
+			if dec.Decode(&e) != nil {
+				break
+			}
+			mu.Lock()
+			entries = append(entries, e)
+			mu.Unlock()
+		}
+	}))
+	c.Cleanup(srv.Close)
+	endpoint, err := xnet.ParseHTTPURL(srv.URL)
+	if err != nil {
+		c.Fatal(err)
+	}
+	cfg := logtarget.Config{
+		Enabled:  true,
+		Name:     "force-delete-test",
+		Endpoint: endpoint,
+		// Without a queue the channel is unbuffered, and an entry that
+		// arrives while the previous one is being posted is dropped.
+		QueueSize:   1000,
+		HTTPTimeout: 5 * time.Second,
+		LogOnceIf:   func(context.Context, error, string, ...any) {},
+	}
+	if errs := logger.UpdateAuditWebhooks(ctx, map[string]logtarget.Config{"force-delete-test": cfg}); len(errs) > 0 {
+		c.Fatalf("audit webhook: %v", errs)
+	}
+	c.Cleanup(func() { logger.UpdateAuditWebhooks(context.Background(), nil) })
+	return func(api string) string {
+		c.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			mu.Lock()
+			for _, e := range entries {
+				if e.API.Name == api {
+					mu.Unlock()
+					return e.API.Object
+				}
+			}
+			mu.Unlock()
+		}
+		c.Fatalf("no audit entry for %s", api)
+		return ""
 	}
 }
