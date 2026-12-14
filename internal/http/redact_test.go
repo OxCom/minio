@@ -59,6 +59,10 @@ func TestRedactQuery(t *testing.T) {
 			"x-amz-signature=*REDACTED*&Action=AssumeRoleWithWebIdentity&WebIdentityToken=*REDACTED*&Version=2011-06-15",
 		},
 		{
+			"Action=AssumeRoleWithWebIdentity&WebIdentityToken=eyJ&WebIdentityAccessToken=ya29.live",
+			"Action=AssumeRoleWithWebIdentity&WebIdentityToken=*REDACTED*&WebIdentityAccessToken=*REDACTED*",
+		},
+		{
 			"Action=AssumeRoleWithClientGrants&Token=eyJ&DurationSeconds=900&tokenless&Token",
 			"Action=AssumeRoleWithClientGrants&Token=*REDACTED*&DurationSeconds=900&tokenless&Token",
 		},
