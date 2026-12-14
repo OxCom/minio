@@ -1197,6 +1197,67 @@ func (z *erasureServerPools) checkExpireAllVersions(ctx context.Context, bucket,
 	return ObjectNotFound{Bucket: bucket, Object: object}
 }
 
+// lockOtherPools locks object in the pools after pool 0, for a caller that
+// holds z.NewNSLock. That lock is taken in pool 0, and a write to another
+// pool takes only that pool's lock, so the two do not exclude each other
+// unless the pools share lock servers. A pool is locked here when they do
+// not: always on a single node, where each pool has its own lock map; in a
+// distributed setup when the pool's own lockers outside pool 0's can grant
+// a write lock without them. Otherwise a write to that pool already waits
+// for z.NewNSLock, and locking it again would wait for ourselves.
+// Pools are locked in order. See fork/notes/163-review12-locks.md.
+func (z *erasureServerPools) lockOtherPools(ctx context.Context, bucket, object string) (context.Context, func(), error) {
+	var held map[string]struct{}
+	if globalIsDistErasure {
+		lockers, _ := z.serverPools[0].sets[0].getLockers()
+		held = make(map[string]struct{}, len(lockers))
+		for _, l := range lockers {
+			if l != nil {
+				held[l.String()] = struct{}{}
+			}
+		}
+	}
+	var unlocks []func()
+	unlock := func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}
+	for _, pool := range z.serverPools[1:] {
+		set := pool.getHashedSet(object)
+		if held != nil {
+			lockers, _ := set.getLockers()
+			free := 0
+			for _, l := range lockers {
+				if l == nil {
+					continue
+				}
+				if _, ok := held[l.String()]; !ok {
+					free++
+				}
+			}
+			// dsync's write quorum (internal/dsync/drwmutex.go).
+			tolerance := len(lockers) / 2
+			quorum := len(lockers) - tolerance
+			if quorum == tolerance {
+				quorum++
+			}
+			if free < quorum {
+				continue
+			}
+		}
+		lk := set.NewNSLock(bucket, object)
+		lkctx, err := lk.GetLock(ctx, globalDeleteOperationTimeout)
+		if err != nil {
+			unlock()
+			return ctx, nil, err
+		}
+		ctx = lkctx.Context()
+		unlocks = append(unlocks, func() { lk.Unlock(lkctx) })
+	}
+	return ctx, unlock, nil
+}
+
 func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, object string, opts ObjectOptions) (objInfo ObjectInfo, err error) {
 	if err = checkDelObjArgs(ctx, bucket, object); err != nil {
 		return objInfo, err
@@ -1214,6 +1275,18 @@ func (z *erasureServerPools) DeleteObject(ctx context.Context, bucket string, ob
 	}
 	ctx = lkctx.Context()
 	defer lk.Unlock(lkctx)
+
+	// A lifecycle expiry re-checks the newest version and then deletes
+	// every version, and a moved delete marker must not land over a newer
+	// write: both must exclude a write to any pool, not only pool 0.
+	if len(z.serverPools) > 1 && ((opts.DeletePrefix && opts.Expiration.Expire) || opts.DataMovement) {
+		var unlock func()
+		ctx, unlock, err = z.lockOtherPools(ctx, bucket, object)
+		if err != nil {
+			return ObjectInfo{}, err
+		}
+		defer unlock()
+	}
 
 	if opts.DeletePrefix {
 		if opts.Expiration.Expire {

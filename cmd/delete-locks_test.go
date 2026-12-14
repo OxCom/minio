@@ -1,0 +1,77 @@
+// Copyright (c) 2015-2026 MinIO, Inc.
+//
+// This file is part of MinIO Object Storage stack
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+package cmd
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+// A lifecycle all-versions expiry waits for a write in progress in another
+// pool than pool 0: it re-checks the newest version and then deletes every
+// version, and a write landing in between would be deleted unseen.
+// See fork/notes/163-review12-locks.md.
+func TestExpireAllVersionsWaitsForOtherPool(t *testing.T) {
+	const bucket, object = "ilm-lock", "doc.txt"
+	obj, dirs, err := prepareErasurePools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Shutdown(t.Context())
+	defer removeRoots(dirs)
+	setObjectLayer(obj)
+	if err = obj.MakeBucket(t.Context(), bucket, MakeBucketOptions{VersioningEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	setExpireAllVersionsLC(t, bucket)
+	z := obj.(*erasureServerPools)
+	v1 := putVersion(t, func(r *PutObjReader, o ObjectOptions) (ObjectInfo, error) {
+		return z.serverPools[1].PutObject(t.Context(), bucket, object, r, o)
+	}, "del-all=true", time.Now().Add(-48*time.Hour))
+
+	// The lock a write in pool 1 holds while it commits.
+	lk := z.serverPools[1].getHashedSet(object).NewNSLock(bucket, object)
+	lkctx, err := lk.GetLock(t.Context(), globalOperationTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	_, err = z.DeleteObject(ctx, bucket, object, ObjectOptions{
+		Expiration:         ExpirationOptions{Expire: true},
+		Versioned:          true,
+		DeletePrefix:       true,
+		DeletePrefixObject: true,
+	})
+	cancel()
+	lk.Unlock(lkctx) // counting reads under the object's lock
+	if err == nil {
+		t.Errorf("expiry did not wait for the write in pool 1")
+	}
+	if n := countVersions(t, z, 1, bucket, object, v1.VersionID); n != 1 {
+		t.Errorf("version deleted while a write in pool 1 held the object")
+	}
+
+	if err = expireAll(z, t, bucket, object); err != nil {
+		t.Fatalf("expiry after the write: %v", err)
+	}
+	if n := countVersions(t, z, 1, bucket, object, v1.VersionID); n != 0 {
+		t.Errorf("expired version left after the write finished")
+	}
+}
