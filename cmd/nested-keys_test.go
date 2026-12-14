@@ -50,10 +50,12 @@ func TestDeleteObjectKeepsNestedKeys(t *testing.T) {
 	cases := []struct {
 		name       string
 		objectOnly bool
+		deletes    int
 		wantChild  bool
 	}{
-		{name: "exact object (data movement, lifecycle, batch expire)", objectOnly: true, wantChild: true},
-		{name: "prefix (force-delete)", objectOnly: false, wantChild: false},
+		{name: "exact object (data movement, lifecycle, batch expire)", objectOnly: true, deletes: 1, wantChild: true},
+		{name: "exact object deleted again", objectOnly: true, deletes: 2, wantChild: true},
+		{name: "prefix (force-delete)", objectOnly: false, deletes: 1, wantChild: false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,8 +71,10 @@ func TestDeleteObjectKeepsNestedKeys(t *testing.T) {
 			}
 			putNested(t, obj, bucket, ObjectOptions{})
 
-			if _, err = obj.DeleteObject(t.Context(), bucket, "k", ObjectOptions{DeletePrefix: true, DeletePrefixObject: c.objectOnly}); err != nil {
-				t.Fatal(err)
+			for range c.deletes {
+				if _, err = obj.DeleteObject(t.Context(), bucket, "k", ObjectOptions{DeletePrefix: true, DeletePrefixObject: c.objectOnly}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if exists(t, obj, bucket, "k") {
 				t.Errorf("k still exists")
@@ -113,6 +117,41 @@ func TestExpireAllVersionsKeepsNestedKeys(t *testing.T) {
 	}
 	if _, err := obj.GetObjectInfo(t.Context(), bucket, "foo/important", ObjectOptions{VersionID: child.VersionID}); err != nil {
 		t.Errorf("foo/important lost with foo: %v", err)
+	}
+}
+
+// Lifecycle "expire all versions" of "foo" in pool 0 leaves "foo/important"
+// alone in pool 1, where "foo" itself is not; see
+// fork/notes/165-review13-nested-keys.md.
+func TestExpireAllVersionsKeepsNestedKeysInOtherPool(t *testing.T) {
+	const bucket = "ilm-nest-pools"
+	obj, dirs, err := prepareErasurePools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Shutdown(t.Context())
+	defer removeRoots(dirs)
+	setObjectLayer(obj)
+	if err = obj.MakeBucket(t.Context(), bucket, MakeBucketOptions{VersioningEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	setExpireAllVersionsLC(t, bucket)
+	z := obj.(*erasureServerPools)
+	putVersion(t, func(r *PutObjReader, o ObjectOptions) (ObjectInfo, error) {
+		return z.serverPools[0].PutObject(t.Context(), bucket, "foo", r, o)
+	}, "del-all=true", time.Now().Add(-48*time.Hour))
+	child := putVersion(t, func(r *PutObjReader, o ObjectOptions) (ObjectInfo, error) {
+		return z.serverPools[1].PutObject(t.Context(), bucket, "foo/important", r, o)
+	}, "keep=true", time.Now())
+
+	if err = expireAll(z, t, bucket, "foo"); err != nil {
+		t.Fatalf("expire foo: %v", err)
+	}
+	if exists(t, obj, bucket, "foo") {
+		t.Errorf("foo still exists")
+	}
+	if _, err := z.serverPools[1].GetObjectInfo(t.Context(), bucket, "foo/important", ObjectOptions{VersionID: child.VersionID}); err != nil {
+		t.Errorf("foo/important in pool 1 lost with foo: %v", err)
 	}
 }
 

@@ -83,6 +83,14 @@ a directory with `xl.meta` as an object and never descends into it.
   both fields. Its drives are then walked and deleted as before. Do not
   drain a pool during a rolling upgrade.
 - Decommission and rebalance read one directory more per object.
+- The walk does not descend under an object stored as `xl.json` (the
+  format of MinIO releases before 2020). Keys nested under such an
+  object are not moved, and `checkAfterDecom` does not see them; the
+  source delete keeps them on the drained pool. Review 13 (F8, home KB
+  `workspace/minio-fork/review-13-verification.md`).
+- A walk whose `BaseDir` is an object's name does not descend into it.
+  Data movement walks only a bucket's root and the `config` and
+  `buckets` directories of `.minio.sys`, so it does not meet this case.
 - Objects lost by earlier releases are not restored.
 - Rebalance was not measured live. The bench could not make it move
   anything: its pool 1 drives are directories on the build server's
