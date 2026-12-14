@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/minio/minio/internal/grid"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/valyala/bytebufferpool"
@@ -58,6 +59,12 @@ type WalkDirOptions struct {
 	// DiskID contains the disk ID of the disk.
 	// Leave empty to not check disk ID.
 	DiskID string
+
+	// DescendObjects also walks into an object's directory and returns the
+	// objects nested under its name ("k/child" under "k"), which a listing
+	// does not show. Decommission and rebalance need them.
+	// See fork/notes/162-nested-keys.md.
+	DescendObjects bool
 }
 
 // supported FS for Nlink optimization in readdir.
@@ -150,6 +157,10 @@ func (s *xlStorage) WalkDir(ctx context.Context, opts WalkDirOptions, wr io.Writ
 	prefix := opts.FilterPrefix
 	var scanDir func(path string) error
 
+	// objectDirs holds the object directories queued for DescendObjects;
+	// in them only nested objects are walked.
+	objectDirs := make(map[string]struct{})
+
 	scanDir = func(current string) error {
 		if contextCanceled(ctx) {
 			return ctx.Err()
@@ -202,6 +213,7 @@ func (s *xlStorage) WalkDir(ctx context.Context, opts WalkDirOptions, wr io.Writ
 
 		// Avoid a bunch of cleanup when joining.
 		current = strings.Trim(current, SlashSeparator)
+		_, inObject := objectDirs[current]
 		for i, entry := range entries {
 			if contextCanceled(ctx) {
 				return ctx.Err()
@@ -218,6 +230,12 @@ func (s *xlStorage) WalkDir(ctx context.Context, opts WalkDirOptions, wr io.Writ
 			if len(forward) > 0 && entry < forward {
 				// Do not retain the file, since its
 				// lexially smaller than 'forward'
+				entries[i] = ""
+				continue
+			}
+			if inObject && (!hasSuffixByte(entry, SlashSeparatorChar) || isDataDirName(entry)) {
+				// The object's own xl.meta, part files and data
+				// directories: it was returned already.
 				entries[i] = ""
 				continue
 			}
@@ -357,6 +375,10 @@ func (s *xlStorage) WalkDir(ctx context.Context, opts WalkDirOptions, wr io.Writ
 				if err := send(meta); err != nil {
 					return err
 				}
+				if opts.DescendObjects && opts.Recursive && !isDirObj && s.hasNestedObjects(ctx, opts.Bucket, meta.name) {
+					objectDirs[meta.name] = struct{}{}
+					dirStack = append(dirStack, meta.name+slashSeparator)
+				}
 			case osIsNotExist(err), isSysErrIsDir(err):
 				if legacy {
 					meta.metadata, err = xioutil.ReadFile(pathJoinBuf(sb, volumeDir, meta.name, xlStorageFormatFileV1))
@@ -407,6 +429,29 @@ func (s *xlStorage) WalkDir(ctx context.Context, opts WalkDirOptions, wr io.Writ
 
 	// Stream output.
 	return scanDir(opts.BaseDir)
+}
+
+// isDataDirName reports whether a directory entry ("name/") has the UUID
+// name of an object's data directory.
+func isDataDirName(entry string) bool {
+	_, err := uuid.Parse(strings.TrimSuffix(entry, SlashSeparator))
+	return err == nil
+}
+
+// hasNestedObjects reports whether the directory of object holds any
+// directory other than the object's data directories: an object nested
+// under its name. See fork/notes/162-nested-keys.md.
+func (s *xlStorage) hasNestedObjects(ctx context.Context, bucket, object string) bool {
+	entries, err := s.ListDir(ctx, "", bucket, object, -1)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if hasSuffixByte(e, SlashSeparatorChar) && !isDataDirName(e) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *xlStorageDiskIDCheck) WalkDir(ctx context.Context, opts WalkDirOptions, wr io.Writer) (err error) {

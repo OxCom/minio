@@ -956,6 +956,10 @@ type listPathRawOptions struct {
 	bucket, path  string
 	recursive     bool
 
+	// descendObjects also returns objects nested under another object's
+	// name (WalkDirOptions.DescendObjects).
+	descendObjects bool
+
 	// Only return results with this prefix.
 	filterPrefix string
 
@@ -1055,6 +1059,7 @@ func listPathRaw(ctx context.Context, opts listPathRawOptions) (err error) {
 					ReportNotFound: opts.reportNotFound,
 					FilterPrefix:   opts.filterPrefix,
 					ForwardTo:      opts.forwardTo,
+					DescendObjects: opts.descendObjects,
 				}, w)
 			}
 
@@ -1075,6 +1080,7 @@ func listPathRaw(ctx context.Context, opts listPathRawOptions) (err error) {
 					ReportNotFound: opts.reportNotFound,
 					FilterPrefix:   opts.filterPrefix,
 					ForwardTo:      opts.forwardTo,
+					DescendObjects: opts.descendObjects,
 				}, w)
 				if werr == nil {
 					break
