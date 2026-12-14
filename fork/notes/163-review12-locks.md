@@ -68,7 +68,8 @@ Both were found by review 12. The reviewer's PoC tests reproduced them on
 
 - F2: a `Deny` written on a deeper prefix (`bucket/a/b/*`) is still not
   seen by a force-delete of `a`. A force-delete of a name ending in `/`
-  is checked on that name, as before.
+  was checked on that name only, which let an `Allow` on the single key
+  through; note 166 checks it like any other name.
 - F3: in a distributed setup where a pool shares only a few lock servers
   with pool 0, fewer than its quorum, the pool is locked; with more, it
   is skipped, because its writes already wait for `z.NewNSLock`. A pool
