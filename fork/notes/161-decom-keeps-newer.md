@@ -85,9 +85,11 @@ newer object.
     `Multipart`, `DeleteObject`, `CopyObject` and `Erasure` tests: the
     first run passed. A later run failed in
     `TestAPIPutObjectStreamSigV4Handler/compressed` with 507. That test
-    failed in the same way on `master` in the same environment at the
-    same time (48 failures out of 48 on each), so it is an environment
-    effect on the build server; the cause was not found.
+    failed in the same way on `master` at the same time (48 failures on
+    each). The cause was the build server: its containerd disk, which
+    holds the containers' `/tmp`, was 100 % full (2.4 GB free of 250 GB,
+    under MinIO's 1 % free-space floor). With `TMPDIR` on another disk,
+    the test passes.
 - Live: `fork/test/exploits/decom-overwrite-revert/`, run against
   aursu.15 and the branch (README). The review-12 bench was also run
   twice on the branch, with the same numbers.
