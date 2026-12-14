@@ -168,6 +168,52 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 		c.Fatalf("dir/ after a refused force-delete of \"dir/\": %d versions, want 1", n)
 	}
 
+	// A force-delete of "exact/" also removes the object "exact": it
+	// shares the directory deleted. An Allow on "exact/*" only, or a Deny
+	// on "exact" by wildcard, refuses it
+	// (fork/notes/169-review14-force-delete-exact.md).
+	put("exact")
+	put("exact")
+	put("exact/child")
+	prefixOnly := newUser("fd-prefix-only", `
+{"Effect":"Allow","Action":["s3:DeleteObject","s3:ForceDeleteObject"],"Resource":["arn:aws:s3:::BUCKET/exact/*"]}`)
+	wildDeny := newUser("fd-wild-deny", `
+{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::BUCKET","arn:aws:s3:::BUCKET/*"]},
+{"Effect":"Deny","Action":["s3:ForceDeleteObject"],"Resource":["arn:aws:s3:::BUCKET/exac?"]}`)
+	// keyVersions counts the versions of key itself; a listing need not
+	// show a key nested under an object, so exact/child is checked by HEAD.
+	keyVersions := func(key string) int {
+		c.Helper()
+		n := 0
+		for oi := range s.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: key, WithVersions: true}) {
+			if oi.Err != nil {
+				c.Fatalf("list %s: %v", key, oi.Err)
+			}
+			if oi.Key == key {
+				n++
+			}
+		}
+		return n
+	}
+	childThere := func() bool {
+		_, err := s.client.StatObject(ctx, bucket, "exact/child", minio.StatObjectOptions{})
+		return err == nil
+	}
+	for name, client := range map[string]*minio.Client{"an Allow on \"exact/*\" only": prefixOnly, "a Deny on \"exac?\"": wildDeny} {
+		if code := forceDelete(client, "exact/", ""); code != "AccessDenied" {
+			c.Fatalf("force-delete of \"exact/\" with %s: got %q, want AccessDenied", name, code)
+		}
+		if n := keyVersions("exact"); n != 2 || !childThere() {
+			c.Fatalf("after a refused force-delete of \"exact/\" with %s: exact has %d versions (want 2), exact/child there %v (want true)", name, n, childThere())
+		}
+	}
+	if code := forceDelete(s.client, "exact/", ""); code != "" {
+		c.Fatalf("root force-delete of \"exact/\": got %q, want success", code)
+	}
+	if n := keyVersions("exact"); n != 0 || childThere() {
+		c.Fatalf("after root force-delete of \"exact/\": exact has %d versions (want 0), exact/child there %v (want false)", n, childThere())
+	}
+
 	// Root (s3:*) keeps force-delete of a prefix.
 	if code := forceDelete(s.client, "keep", ""); code != "" {
 		c.Fatalf("root force-delete: got %q, want success", code)

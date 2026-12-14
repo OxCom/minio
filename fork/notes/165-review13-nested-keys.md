@@ -44,6 +44,13 @@ is not a regression; note 162 claimed lifecycle expiry keeps them.
 - As in note 162: a nested object whose name directly under the object
   is a UUID is taken for a data directory and removed.
 - Keys lost by earlier releases are not restored.
+- When nothing is nested, the object's directory is moved to the trash as
+  a whole. A nested key written between the read of the directory and
+  that move goes with it. The window is between two system calls, and the
+  case is upstream behaviour. Moving each entry on its own and then
+  removing the empty directory would close it, at the cost of more renames
+  on every expiry and drain. Review 14 (F4, home KB
+  `workspace/minio-fork/review-14-verification.md`).
 
 ## Tests
 

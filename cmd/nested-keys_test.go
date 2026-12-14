@@ -19,6 +19,8 @@ package cmd
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -191,5 +193,94 @@ func TestDecommissionWalkFindsNestedKeys(t *testing.T) {
 	}
 	if len(res.Objects) != 1 || res.Objects[0].Name != "k" {
 		t.Errorf("listing: %v, want only k (listings are unchanged)", res.Objects)
+	}
+}
+
+// An exact-object delete keeps nested keys next to an object stored with
+// a data directory, and next to a directory object.
+// See fork/notes/165-review13-nested-keys.md.
+func TestDeleteObjectKeepsNestedKeysDataDirAndDirObject(t *testing.T) {
+	const bucket = "nested-big"
+	obj, dirs, err := prepareErasure16(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Shutdown(t.Context())
+	defer removeRoots(dirs)
+	setObjectLayer(obj)
+	if err := obj.MakeBucket(t.Context(), bucket, MakeBucketOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string, data []byte) {
+		t.Helper()
+		if _, err := obj.PutObject(t.Context(), bucket, name, mustGetPutObjReader(t, bytes.NewReader(data), int64(len(data)), "", ""), ObjectOptions{}); err != nil {
+			t.Fatalf("put %s: %v", name, err)
+		}
+	}
+	del := func(name string) {
+		t.Helper()
+		if _, err := obj.DeleteObject(t.Context(), bucket, name, ObjectOptions{DeletePrefix: true, DeletePrefixObject: true}); err != nil {
+			t.Fatalf("delete %s: %v", name, err)
+		}
+	}
+	put("k", bytes.Repeat([]byte("X"), 200*1024)) // not inline: a data directory
+	put("k/child", []byte("c"))
+	put("d/", nil)
+	put("d/child", []byte("c"))
+
+	del("k")
+	if exists(t, obj, bucket, "k") || !exists(t, obj, bucket, "k/child") {
+		t.Fatalf("after deleting k: k=%v k/child=%v, want false true", exists(t, obj, bucket, "k"), exists(t, obj, bucket, "k/child"))
+	}
+	entries, err := os.ReadDir(filepath.Join(dirs[0], bucket, "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "child" {
+		t.Errorf("left in k/ on disk: %v, want child only", entries)
+	}
+
+	del(encodeDirObject("d/"))
+	if exists(t, obj, bucket, "d/") || !exists(t, obj, bucket, "d/child") {
+		t.Fatalf("after deleting d/: d/=%v d/child=%v, want false true", exists(t, obj, bucket, "d/"), exists(t, obj, bucket, "d/child"))
+	}
+}
+
+// A directory that cannot be read may hold nested keys: the exact-object
+// delete fails rather than delete the whole directory.
+// See fork/notes/171-review14-nested-read-error.md.
+func TestDeleteObjectKeepsNestedKeysOnReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory of mode 0300")
+	}
+	const bucket = "nested-rderr"
+	obj, dirs, err := prepareErasure16(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obj.Shutdown(t.Context())
+	defer removeRoots(dirs)
+	setObjectLayer(obj)
+	if err := obj.MakeBucket(t.Context(), bucket, MakeBucketOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	putNested(t, obj, bucket, ObjectOptions{})
+
+	// Mode 0300: readDir fails with EACCES, a rename of the directory
+	// still works.
+	for _, dir := range dirs {
+		if err := os.Chmod(filepath.Join(dir, bucket, "k"), 0o300); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, delErr := obj.DeleteObject(t.Context(), bucket, "k", ObjectOptions{DeletePrefix: true, DeletePrefixObject: true})
+	for _, dir := range dirs {
+		_ = os.Chmod(filepath.Join(dir, bucket, "k"), 0o755)
+	}
+	if delErr == nil {
+		t.Errorf("delete of an unreadable directory succeeded")
+	}
+	if !exists(t, obj, bucket, "k/child") {
+		t.Errorf("k/child deleted with the unreadable directory k")
 	}
 }

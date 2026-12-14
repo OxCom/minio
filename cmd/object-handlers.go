@@ -2769,17 +2769,25 @@ func (api objectAPIHandlers) DeleteObjectHandler(w http.ResponseWriter, r *http.
 	// checked on the resource "<object>/*": a Deny on "<object>/*", or an
 	// Allow on the single key only, refuses the force-delete. Not on
 	// "<object>/": the policy matcher cleans it back to "<object>". A name
-	// ending in "/" is checked the same way. The audit entry keeps the
-	// request's own name. See fork/notes/163-review12-locks.md and
-	// fork/notes/166-review13-force-delete.md.
+	// ending in "/" is checked the same way, and on the name without the
+	// "/" too: the object of that name shares the directory deleted. The
+	// audit entry keeps the request's own name. See
+	// fork/notes/163-review12-locks.md, fork/notes/166-review13-force-delete.md
+	// and fork/notes/169-review14-force-delete-exact.md.
 	if opts.DeletePrefix {
-		nested := strings.TrimSuffix(object, SlashSeparator) + SlashSeparator + "*"
-		for _, action := range []policy.Action{policy.DeleteObjectAction, policy.ForceDeleteObjectAction} {
-			s3Error := checkRequestAuthType(ctx, r, action, bucket, nested)
-			logger.GetReqInfo(ctx).ObjectName = object
-			if s3Error != ErrNone {
-				writeErrorResponse(ctx, w, errorCodes.ToAPIErr(s3Error), r.URL)
-				return
+		name := strings.TrimSuffix(object, SlashSeparator)
+		resources := []string{name + SlashSeparator + "*"}
+		if name != object {
+			resources = append(resources, name)
+		}
+		for _, resource := range resources {
+			for _, action := range []policy.Action{policy.DeleteObjectAction, policy.ForceDeleteObjectAction} {
+				s3Error := checkRequestAuthType(ctx, r, action, bucket, resource)
+				logger.GetReqInfo(ctx).ObjectName = object
+				if s3Error != ErrNone {
+					writeErrorResponse(ctx, w, errorCodes.ToAPIErr(s3Error), r.URL)
+					return
+				}
 			}
 		}
 	}

@@ -19,12 +19,14 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"io"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/minio/minio/internal/bucket/lifecycle"
 	"github.com/minio/minio/internal/bucket/versioning"
 )
@@ -284,5 +286,163 @@ func TestDecomMultipartVersionKeepsItsID(t *testing.T) {
 	}
 	if _, err := p1.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: nullVersionID}); err != nil {
 		t.Errorf("null version on pool 1: %v", err)
+	}
+}
+
+// A drain moves a key whose versions are partly in a remote tier and
+// partly on disk, keeps a newer write on pool 1, and empties pool 0.
+// See fork/notes/164-review13-data-movement.md.
+func TestDecomMixedTieredAndDiskVersions(t *testing.T) {
+	const bucket, key = "mixver", "obj.bin"
+	b := newDecomNewerBench(t, bucket, string(versioning.Enabled))
+	p0, p1 := b.z.serverPools[0], b.z.serverPools[1]
+	old := time.Now().Add(-10 * time.Minute)
+
+	v1, err := p0.PutObject(t.Context(), bucket, key, b.reader("v1-disk"), ObjectOptions{Versioned: true, MTime: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2ID := uuid.New().String()
+	if err := p0.DecomTieredObject(t.Context(), bucket, key, FileInfo{
+		Volume:              bucket,
+		Name:                key,
+		VersionID:           v2ID,
+		ModTime:             old.Add(time.Minute),
+		Size:                100,
+		TransitionStatus:    lifecycle.TransitionComplete,
+		TransitionedObjName: "tier/" + key + "/" + v2ID,
+		TransitionTier:      "WARM",
+		Metadata:            map[string]string{},
+	}, ObjectOptions{VersionID: v2ID}); err != nil {
+		t.Fatalf("tiered version on pool 0: %v", err)
+	}
+
+	b.setVersioning(bucket, string(versioning.Suspended))
+	b.drain()
+	if _, err := b.z.PutObject(t.Context(), bucket, key, b.reader("new-null"), ObjectOptions{VersionSuspended: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.z.decommissionPool(t.Context(), 0, p0, decomBucketInfo{Name: bucket}); err != nil {
+		t.Fatalf("decommissionPool: %v", err)
+	}
+
+	if _, err := p1.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: v1.VersionID}); err != nil {
+		t.Errorf("on-disk version missing on pool 1: %v", err)
+	}
+	if oi, err := p1.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: v2ID}); err != nil {
+		t.Errorf("tiered version missing on pool 1: %v", err)
+	} else if !oi.IsRemote() {
+		t.Errorf("tiered version on pool 1 is not remote")
+	}
+	if got := b.pool1Body(bucket, key); got != "new-null" {
+		t.Errorf("pool 1 serves %q, want new-null", got)
+	}
+	if _, err := p0.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: v1.VersionID}); err == nil {
+		t.Errorf("source version left on pool 0")
+	}
+}
+
+// A drain counts a tiered version superseded by a newer write as moved,
+// and deletes the source. See fork/notes/164-review13-data-movement.md.
+func TestDecomTieredSupersededDeletesSource(t *testing.T) {
+	const bucket, key = "tiersup", "t.bin"
+	b := newDecomNewerBench(t, bucket, "")
+	p0 := b.z.serverPools[0]
+	if err := p0.DecomTieredObject(t.Context(), bucket, key, FileInfo{
+		Volume:              bucket,
+		Name:                key,
+		VersionID:           nullVersionID,
+		ModTime:             time.Now().Add(-10 * time.Minute),
+		Size:                100,
+		TransitionStatus:    lifecycle.TransitionComplete,
+		TransitionedObjName: "tier/" + key,
+		TransitionTier:      "WARM",
+		Metadata:            map[string]string{},
+	}, ObjectOptions{VersionID: nullVersionID}); err != nil {
+		t.Fatalf("tiered version on pool 0: %v", err)
+	}
+	b.drain()
+	if _, err := b.z.PutObject(t.Context(), bucket, key, b.reader("fresh-write"), ObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.z.decommissionPool(t.Context(), 0, p0, decomBucketInfo{Name: bucket}); err != nil {
+		t.Fatalf("decommissionPool: %v", err)
+	}
+	if got := b.pool1Body(bucket, key); got != "fresh-write" {
+		t.Errorf("pool 1 serves %q, want fresh-write", got)
+	}
+	if _, err := p0.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{}); err == nil {
+		t.Errorf("superseded tiered source left on pool 0")
+	}
+}
+
+// Moving a tiered version waits for a write in progress in the target
+// pool. See fork/notes/164-review13-data-movement.md.
+func TestDecomTieredWaitsForOtherPool(t *testing.T) {
+	const bucket, key = "tierlock", "t.bin"
+	b := newDecomNewerBench(t, bucket, "")
+	b.drain()
+	lk := b.z.serverPools[1].getHashedSet(key).NewNSLock(bucket, key)
+	lkctx, err := lk.GetLock(t.Context(), globalOperationTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Unlock(lkctx)
+	mtime := time.Now().Add(-time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err = b.z.DecomTieredObject(ctx, bucket, key, FileInfo{
+		Volume:              bucket,
+		Name:                key,
+		ModTime:             mtime,
+		Size:                10,
+		TransitionStatus:    lifecycle.TransitionComplete,
+		TransitionedObjName: "tier/" + key,
+		TransitionTier:      "WARM",
+		Metadata:            map[string]string{},
+	}, ObjectOptions{VersionID: nullVersionID, MTime: mtime, SrcPoolIdx: 0, DataMovement: true})
+	if err == nil {
+		t.Errorf("moving a tiered version did not wait for the write in pool 1")
+	}
+}
+
+// A rebalance moves a multipart version under its own ID next to a newer
+// null version. See fork/notes/164-review13-data-movement.md.
+func TestRebalanceMultipartVersionKeepsItsID(t *testing.T) {
+	const bucket, key = "rebmp", "big.bin"
+	b := newDecomNewerBench(t, bucket, string(versioning.Enabled))
+	p0, p1 := b.z.serverPools[0], b.z.serverPools[1]
+
+	up, err := p0.NewMultipartUpload(t.Context(), bucket, key, ObjectOptions{Versioned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi, err := p0.PutObjectPart(t.Context(), bucket, key, up.UploadID, 1, b.reader("old-mp"), ObjectOptions{Versioned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := p0.CompleteMultipartUpload(t.Context(), bucket, key, up.UploadID,
+		[]CompletePart{{PartNumber: 1, ETag: pi.ETag}}, ObjectOptions{Versioned: true, MTime: time.Now().Add(-10 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.setVersioning(bucket, string(versioning.Suspended))
+	b.drain()
+	if _, err := b.z.PutObject(t.Context(), bucket, key, b.reader("new-null"), ObjectOptions{VersionSuspended: true}); err != nil {
+		t.Fatal(err)
+	}
+	gr, err := p0.GetObjectNInfo(t.Context(), bucket, key, nil, http.Header{},
+		ObjectOptions{VersionID: v1.VersionID, NoDecryption: true, NoLock: true, NoAuditLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.z.rebalanceObject(t.Context(), 0, bucket, gr); err != nil {
+		t.Fatalf("rebalanceObject: %v", err)
+	}
+	if _, err := p1.GetObjectInfo(t.Context(), bucket, key, ObjectOptions{VersionID: v1.VersionID}); err != nil {
+		t.Errorf("multipart version %s missing on pool 1: %v", v1.VersionID, err)
+	}
+	if got := b.pool1Body(bucket, key); got != "new-null" {
+		t.Errorf("pool 1 serves %q, want new-null", got)
 	}
 }
