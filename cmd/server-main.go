@@ -835,6 +835,9 @@ func serverMain(ctx *cli.Context) {
 		}
 
 		if !cred.IsValid() {
+			if err := defaultCredentialsRefused(); err != nil {
+				logger.Fatal(err, "Refusing to start with the default credentials")
+			}
 			cred = auth.DefaultCredentials
 		}
 

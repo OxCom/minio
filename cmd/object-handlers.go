@@ -2694,6 +2694,16 @@ func (api objectAPIHandlers) PutObjectExtractHandler(w http.ResponseWriter, r *h
 
 // Delete objectAPIHandlers
 
+// objectThere reports whether bucket holds the object name, in any version
+// or as a delete marker. An error other than "not found" counts as there.
+func objectThere(ctx context.Context, objectAPI ObjectLayer, bucket, name string) bool {
+	oi, err := objectAPI.GetObjectInfo(ctx, bucket, name, ObjectOptions{})
+	if err == nil || oi.DeleteMarker {
+		return true
+	}
+	return !isErrObjectNotFound(err) && !isErrVersionNotFound(err)
+}
+
 // DeleteObjectHandler - delete an object
 func (api objectAPIHandlers) DeleteObjectHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := newContext(r, w, "DeleteObject")
@@ -2770,14 +2780,15 @@ func (api objectAPIHandlers) DeleteObjectHandler(w http.ResponseWriter, r *http.
 	// Allow on the single key only, refuses the force-delete. Not on
 	// "<object>/": the policy matcher cleans it back to "<object>". A name
 	// ending in "/" is checked the same way, and on the name without the
-	// "/" too: the object of that name shares the directory deleted. The
-	// audit entry keeps the request's own name. See
-	// fork/notes/163-review12-locks.md, fork/notes/166-review13-force-delete.md
-	// and fork/notes/169-review14-force-delete-exact.md.
+	// "/" too when an object of that name is there: it shares the
+	// directory deleted. The audit entry keeps the request's own name. See
+	// fork/notes/163-review12-locks.md, fork/notes/166-review13-force-delete.md,
+	// fork/notes/169-review14-force-delete-exact.md and
+	// fork/notes/172-force-delete-prefix-only.md.
 	if opts.DeletePrefix {
 		name := strings.TrimSuffix(object, SlashSeparator)
 		resources := []string{name + SlashSeparator + "*"}
-		if name != object {
+		if name != object && name != "" && objectThere(ctx, objectAPI, bucket, name) {
 			resources = append(resources, name)
 		}
 		for _, resource := range resources {

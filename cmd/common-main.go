@@ -664,17 +664,49 @@ func readFromSecret(sp string) (string, error) {
 	}
 	credBuf, err := os.ReadFile(sp)
 	if err != nil {
-		if os.IsNotExist(err) { // ignore if file doesn't exist.
-			return "", nil
-		}
 		return "", err
 	}
 	return string(bytes.TrimSpace(credBuf)), nil
 }
 
+// credentialFilesMissing lists the root credential files named by an
+// environment variable that are not there. The release image names them
+// by default, so a missing file is not an error by itself; the server
+// refuses to fall back to the default credentials while one is listed.
+// See fork/notes/173-root-credential-files.md.
+var credentialFilesMissing []string
+
+// readCredentialFile reads the root credential in the file that envVar
+// names. A file that is not there gives "" and is listed in
+// credentialFilesMissing; an empty file is an error.
+func readCredentialFile(envVar string) (string, error) {
+	sp := env.Get(envVar, "")
+	value, err := readFromSecret(sp)
+	switch {
+	case os.IsNotExist(err):
+		credentialFilesMissing = append(credentialFilesMissing, envVar+"="+sp)
+		return "", nil
+	case err != nil:
+		return "", err
+	case value == "":
+		return "", fmt.Errorf("%s=%s names an empty file", envVar, sp)
+	}
+	return value, nil
+}
+
+// defaultCredentialsRefused tells why the server must not start on the
+// default credentials: a credential file it was given is not there.
+func defaultCredentialsRefused() error {
+	if len(credentialFilesMissing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("no root credentials are set, and these credential files are not there: %s",
+		strings.Join(credentialFilesMissing, ", "))
+}
+
 func loadEnvVarsFromFiles() {
 	if env.IsSet(config.EnvAccessKeyFile) {
-		accessKey, err := readFromSecret(env.Get(config.EnvAccessKeyFile, ""))
+		accessKey, err := readCredentialFile(config.EnvAccessKeyFile)
 		if err != nil {
 			logger.Fatal(config.ErrInvalidCredentials(err),
 				"Unable to validate credentials inherited from the secret file(s)")
@@ -685,7 +717,7 @@ func loadEnvVarsFromFiles() {
 	}
 
 	if env.IsSet(config.EnvSecretKeyFile) {
-		secretKey, err := readFromSecret(env.Get(config.EnvSecretKeyFile, ""))
+		secretKey, err := readCredentialFile(config.EnvSecretKeyFile)
 		if err != nil {
 			logger.Fatal(config.ErrInvalidCredentials(err),
 				"Unable to validate credentials inherited from the secret file(s)")
@@ -696,7 +728,7 @@ func loadEnvVarsFromFiles() {
 	}
 
 	if env.IsSet(config.EnvRootUserFile) {
-		rootUser, err := readFromSecret(env.Get(config.EnvRootUserFile, ""))
+		rootUser, err := readCredentialFile(config.EnvRootUserFile)
 		if err != nil {
 			logger.Fatal(config.ErrInvalidCredentials(err),
 				"Unable to validate credentials inherited from the secret file(s)")
@@ -707,7 +739,7 @@ func loadEnvVarsFromFiles() {
 	}
 
 	if env.IsSet(config.EnvRootPasswordFile) {
-		rootPassword, err := readFromSecret(env.Get(config.EnvRootPasswordFile, ""))
+		rootPassword, err := readCredentialFile(config.EnvRootPasswordFile)
 		if err != nil {
 			logger.Fatal(config.ErrInvalidCredentials(err),
 				"Unable to validate credentials inherited from the secret file(s)")

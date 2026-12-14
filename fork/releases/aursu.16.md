@@ -18,8 +18,12 @@ These were fixed, or partly fixed, in the closed MinIO AIStor and are open in up
   - a user whose policy denied `<bucket>/protected/*` erased every key under `protected/`, in versioned and unversioned buckets alike;
   - a `versionId` sent with the header was ignored, and every version went.
 
-  Force-delete of an object now needs its own action, `s3:ForceDeleteObject`, as force-delete of a bucket needs `s3:ForceDeleteBucket`, and it is checked on the keys under the name as well: a deny on `<key>/*`, or a permission granted on the single key only, refuses it, whether or not the name ends with `/` (#217, #232, #236). A force-delete of `<key>/` is checked on `<key>` too, since it removes that object with the keys under it (#239). Together with a `versionId`, it is refused with 400 `InvalidArgument`. The action is defined in [aursu/minio-pkg](https://github.com/aursu/minio-pkg) `v3.1.3-aursu.2`, which replaces `minio/pkg` in this release. AIStor changed the `versionId` case in RELEASE.2026-07-24; the new permission exists only in this fork.
+  Force-delete of an object now needs its own action, `s3:ForceDeleteObject`, as force-delete of a bucket needs `s3:ForceDeleteBucket`, and it is checked on the keys under the name as well: a deny on `<key>/*`, or a permission granted on the single key only, refuses it, whether or not the name ends with `/` (#217, #232, #236). A force-delete of `<key>/` is checked on `<key>` too when an object `<key>` exists, since it removes that object with the keys under it (#239, #240). Together with a `versionId`, it is refused with 400 `InvalidArgument`. The action is defined in [aursu/minio-pkg](https://github.com/aursu/minio-pkg) `v3.1.3-aursu.2`, which replaces `minio/pkg` in this release. AIStor changed the `versionId` case in RELEASE.2026-07-24; the new permission exists only in this fork.
 - **Account info showed another bucket's prefix names** (#218). The account info admin API with `prefix-usage=true` cached a single value for all buckets. A user could see the prefix names and their usage for a bucket they have no access to. Each bucket now has its own cached value. Neither `mc` nor the console sends this option. AIStor removed the option in RELEASE.2026-07-24.
+
+Also fixed, in this fork only:
+
+- **A missing or empty root credential file started the server with `minioadmin`/`minioadmin`** (#240). `MINIO_ROOT_USER_FILE` and `MINIO_ROOT_PASSWORD_FILE` (and the old `MINIO_ACCESS_KEY_FILE`, `MINIO_SECRET_KEY_FILE`) name files holding the root credentials. When such a file was not there, for example because of a mistyped path or a secret that was not mounted, or when it was empty, the server ignored it. With no other credentials set, it then started with the default credentials and printed only a warning. Now an empty credential file stops the server. A missing one stops it when no other root credentials are set. The release image names `access_key` and `secret_key` by default, so a missing file alone is not an error.
 
 **Fixes: data lost or wrong**
 
@@ -44,6 +48,7 @@ These were fixed, or partly fixed, in the closed MinIO AIStor and are open in up
 - An overwrite of an existing key returns 507 when the pool that holds the key is full, even if another pool has room (#219). Before, the write went to the other pool.
 - `GET` or `HEAD` with `partNumber=1` on an object whose part numbers start above 1 returns 416 `InvalidPartNumber` (#225). Before, it returned the first stored part.
 - Audit records show `*REDACTED*` where they showed signatures, tokens and SSE-C keys (#216).
+- A container of the release image started with no root credentials at all no longer runs with `minioadmin`/`minioadmin`: it stops, naming the credential files it did not find. Set `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`, or the files (#240).
 - The bundled `mc` (aursu/mc `RELEASE.2026-12-11T18-12-32Z.aursu.8`) and the console are those of aursu.15.
 
 **Upgrade notes**

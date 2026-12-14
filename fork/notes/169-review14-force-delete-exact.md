@@ -41,6 +41,9 @@ note 166 left it open.
 
 ## Limits
 
+- As first written, the check on `dir` refused a user allowed `dir/*` only
+  even when no object `dir` exists. Note 172 checks `dir` only when it
+  exists.
 - As in note 163: a `Deny` written on a deeper prefix (`bucket/a/b/*`) is
   still not seen by a force-delete of `a`.
 

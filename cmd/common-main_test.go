@@ -20,7 +20,9 @@ package cmd
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -179,5 +181,47 @@ MINIO_ROOT_PASSWORD=minio123`,
 				t.Errorf("expected %v, got %v", testCase.expectedEkvs, ekvs)
 			}
 		})
+	}
+}
+
+// A root credential file that is there but empty is an error; one that is
+// not there is listed, and with one listed the server refuses to start on
+// the default credentials. See fork/notes/173-root-credential-files.md.
+func Test_readCredentialFile(t *testing.T) {
+	defer func(missing []string) { credentialFilesMissing = missing }(credentialFilesMissing)
+	credentialFilesMissing = nil
+
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	const envVar = "MINIO_TEST_CREDENTIAL_FILE"
+
+	t.Setenv(envVar, write("user", "fileuser\n"))
+	if v, err := readCredentialFile(envVar); err != nil || v != "fileuser" {
+		t.Errorf("file with a value: got %q, %v; want \"fileuser\", nil", v, err)
+	}
+	if err := defaultCredentialsRefused(); err != nil {
+		t.Errorf("refused with no file missing: %v", err)
+	}
+
+	t.Setenv(envVar, write("empty", " \n"))
+	if _, err := readCredentialFile(envVar); err == nil {
+		t.Errorf("empty file: no error")
+	}
+
+	missing := filepath.Join(dir, "not-there")
+	t.Setenv(envVar, missing)
+	if v, err := readCredentialFile(envVar); err != nil || v != "" {
+		t.Errorf("missing file: got %q, %v; want \"\", nil", v, err)
+	}
+	err := defaultCredentialsRefused()
+	if err == nil || !strings.Contains(err.Error(), envVar+"="+missing) {
+		t.Errorf("refusal with a missing file: %v; want one naming %s=%s", err, envVar, missing)
 	}
 }
