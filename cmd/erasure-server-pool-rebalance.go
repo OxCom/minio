@@ -629,6 +629,9 @@ func (z *erasureServerPools) rebalanceBucket(ctx context.Context, bucket string,
 							SkipRebalancing:   true, // make sure we skip the decommissioned pool
 							NoAuditLog:        true,
 						})
+					if isDataMovementSuperseded(err) {
+						err = nil // a newer version holds its place; the source can go
+					}
 					// This can happen when rebalance stop races with ongoing rebalance workers.
 					// These rebalance failures can be ignored.
 					if err != nil {
@@ -677,7 +680,11 @@ func (z *erasureServerPools) rebalanceBucket(ctx context.Context, bucket string,
 						continue
 					}
 
-					if err = z.rebalanceObject(ctx, poolIdx, bucket, gr); err != nil {
+					err = z.rebalanceObject(ctx, poolIdx, bucket, gr)
+					if isDataMovementSuperseded(err) {
+						err = nil // a newer version holds its place; the source can go
+					}
+					if err != nil {
 						// This can happen when rebalance stop races with ongoing rebalance workers.
 						// These rebalance failures can be ignored.
 						if isErrObjectNotFound(err) || isErrVersionNotFound(err) || isDataMovementOverWriteErr(err) {
@@ -969,6 +976,10 @@ const (
 )
 
 var errDataMovementSrcDstPoolSame = errors.New("source and destination pool are the same")
+
+// errDataMovementSuperseded: the destination already holds a newer copy of
+// the version being moved (fork/notes/161-decom-keeps-newer.md).
+var errDataMovementSuperseded = errors.New("destination holds a newer copy of the version")
 
 func rebalanceTrace(r rebalanceMetric, poolIdx int, startTime time.Time, duration time.Duration, err error, path string, sz int64) madmin.TraceInfo {
 	var errStr string

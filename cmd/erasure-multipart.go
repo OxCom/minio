@@ -1450,6 +1450,10 @@ func (er erasureObjects) CompleteMultipartUpload(ctx context.Context, bucket str
 		defer lk.Unlock(lkctx)
 	}
 
+	if err := er.dataMovementSuperseded(ctx, bucket, object, opts); err != nil {
+		return ObjectInfo{}, err
+	}
+
 	er.cleanupMultipartPath(ctx, paths...) // cleanup all part.N.meta, and skipped part.N's before final rename().
 
 	defer func() {

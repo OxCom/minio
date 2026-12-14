@@ -999,6 +999,29 @@ func (er erasureObjects) getObjectFileInfo(ctx context.Context, bucket, object s
 	return fi, onlineMeta, onlineDisks, nil
 }
 
+// dataMovementSuperseded returns DataMovementOverwriteErr when a version
+// moved by decommission or rebalance would replace a newer one: the same
+// version ID (null in an unversioned bucket) written here after the move
+// began, by a client whose write skipped the drained pool. Replacing it
+// would put the old content back. putObject and CompleteMultipartUpload
+// call it under the object's lock in this set; DeleteObject under
+// z.NewNSLock.
+// See fork/notes/161-decom-keeps-newer.md.
+func (er erasureObjects) dataMovementSuperseded(ctx context.Context, bucket, object string, opts ObjectOptions) error {
+	if !opts.DataMovement || opts.MTime.IsZero() {
+		return nil
+	}
+	vid := opts.VersionID
+	if vid == "" {
+		vid = nullVersionID
+	}
+	fi, _, _, err := er.getObjectFileInfo(ctx, bucket, object, ObjectOptions{VersionID: vid, NoLock: true}, false)
+	if err != nil || !fi.ModTime.After(opts.MTime) {
+		return nil
+	}
+	return DataMovementOverwriteErr{Bucket: bucket, Object: object, VersionID: opts.VersionID, Err: errDataMovementSuperseded}
+}
+
 // getObjectInfo - wrapper for reading object metadata and constructs ObjectInfo.
 func (er erasureObjects) getObjectInfo(ctx context.Context, bucket, object string, opts ObjectOptions) (objInfo ObjectInfo, err error) {
 	fi, _, _, err := er.getObjectFileInfo(ctx, bucket, object, opts, false)
@@ -1588,6 +1611,10 @@ func (er erasureObjects) putObject(ctx context.Context, bucket string, object st
 		defer lk.Unlock(lkctx)
 	}
 
+	if err := er.dataMovementSuperseded(ctx, bucket, object, opts); err != nil {
+		return ObjectInfo{}, err
+	}
+
 	// Rename the successfully written temporary object to final location.
 	onlineDisks, versions, oldDataDir, err := renameData(ctx, onlineDisks, minioMetaTmpBucket, tempObj, partsMetadata, bucket, object, writeQuorum)
 	if err != nil {
@@ -1920,6 +1947,14 @@ func (er erasureObjects) deletePrefix(ctx context.Context, bucket, prefix string
 func (er erasureObjects) DeleteObject(ctx context.Context, bucket, object string, opts ObjectOptions) (objInfo ObjectInfo, err error) {
 	if !opts.NoAuditLog {
 		auditObjectErasureSet(ctx, "DeleteObject", object, &er)
+	}
+
+	// A delete marker moved by decommission or rebalance must not replace a
+	// newer version with its ID (null in a version-suspended bucket).
+	if opts.DataMovement && opts.DeleteMarker {
+		if err := er.dataMovementSuperseded(ctx, bucket, object, opts); err != nil {
+			return objInfo, err
+		}
 	}
 
 	var lc *lifecycle.Lifecycle
