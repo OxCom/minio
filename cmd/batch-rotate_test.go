@@ -19,11 +19,14 @@ package cmd
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/minio/minio/internal/crypto"
 	xhttp "github.com/minio/minio/internal/http"
+	"github.com/tinylib/msgp/msgp"
+	"gopkg.in/yaml.v3"
 )
 
 // TestKeyRotateKeepsVersion: a key-rotate batch job changes only the
@@ -89,5 +92,100 @@ func TestKeyRotateKeepsVersion(t *testing.T) {
 	}
 	if latest, err := obj.GetObjectInfo(ctx, bucket, object, ObjectOptions{Versioned: true}); err == nil {
 		t.Errorf("object readable after rotation (version %s): the delete marker is no longer the latest", latest.VersionID)
+	}
+}
+
+// The filter of a key rotation job takes the durations and the key name
+// the template of `mc batch generate <alias> keyrotate` uses: "7d" and
+// "kmskey". See fork/notes/168-keyrotate-template.md.
+func TestKeyRotateFilterYAML(t *testing.T) {
+	const day = 24 * time.Hour
+	job := func(filter string) string {
+		return `keyrotate:
+  apiVersion: v1
+  bucket: bucket
+  encryption:
+    type: sse-kms
+    key: new-key
+  flags:
+    filter:
+` + filter
+	}
+	cases := []struct {
+		name     string
+		filter   string
+		newer    time.Duration
+		older    time.Duration
+		key      string
+		errorMsg string
+	}{
+		{
+			name:   "template durations and key",
+			filter: "      newerThan: \"7d\"\n      olderThan: \"1d12h\"\n      kmskey: \"key-id\"\n",
+			newer:  7 * day, older: day + 12*time.Hour, key: "key-id",
+		},
+		{
+			name:   "template key name only",
+			filter: "      kmskey: \"key-id\"\n",
+			key:    "key-id",
+		},
+		{
+			name:   "Go durations and kmskeyid",
+			filter: "      newerThan: \"168h\"\n      kmskeyid: \"key-id\"\n",
+			newer:  7 * day, key: "key-id",
+		},
+		{
+			name:   "both key names, same key",
+			filter: "      kmskey: \"key-id\"\n      kmskeyid: \"key-id\"\n",
+			key:    "key-id",
+		},
+		{
+			name:     "both key names, different keys",
+			filter:   "      kmskey: \"key-a\"\n      kmskeyid: \"key-b\"\n",
+			errorMsg: "kmskey and kmskeyid name different keys",
+		},
+		{
+			name:     "bad duration",
+			filter:   "      olderThan: \"7x\"\n",
+			errorMsg: "7x",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var req BatchJobRequest
+			err := yaml.Unmarshal([]byte(job(tc.filter)), &req)
+			if tc.errorMsg != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errorMsg) {
+					t.Fatalf("error = %v, want one naming %q", err, tc.errorMsg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := req.KeyRotate.Flags.Filter
+			if time.Duration(f.NewerThan) != tc.newer || time.Duration(f.OlderThan) != tc.older || f.KMSKeyID != tc.key {
+				t.Fatalf("filter = newerThan %v, olderThan %v, key %q; want %v, %v, %q",
+					time.Duration(f.NewerThan), time.Duration(f.OlderThan), f.KMSKeyID, tc.newer, tc.older, tc.key)
+			}
+		})
+	}
+}
+
+// A job stored before the durations became xtime.Duration still decodes:
+// both encode a duration as a MessagePack int64.
+func TestKeyRotateFilterStoredDurations(t *testing.T) {
+	old := msgp.AppendMapHeader(nil, 2)
+	old = msgp.AppendString(old, "NewerThan")
+	old = msgp.AppendDuration(old, 7*24*time.Hour)
+	old = msgp.AppendString(old, "OlderThan")
+	old = msgp.AppendDuration(old, time.Hour)
+
+	var f BatchKeyRotateFilter
+	if _, err := f.UnmarshalMsg(old); err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(f.NewerThan) != 7*24*time.Hour || time.Duration(f.OlderThan) != time.Hour {
+		t.Fatalf("decoded newerThan %v, olderThan %v", time.Duration(f.NewerThan), time.Duration(f.OlderThan))
 	}
 }
