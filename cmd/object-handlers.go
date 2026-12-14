@@ -2750,8 +2750,10 @@ func (api objectAPIHandlers) DeleteObjectHandler(w http.ResponseWriter, r *http.
 	// under "<object>/", so it is its own permission: s3:DeleteObject on the
 	// name says nothing about the versions or the keys below it. A version
 	// ID would be ignored, so it is refused (fork/notes/150-object-force-delete.md).
+	// The request's own versionId is checked: delOpts sets "null" for a
+	// name ending in "/" (fork/notes/159-review12-regressions.md).
 	if opts.DeletePrefix {
-		if opts.VersionID != "" {
+		if strings.TrimSpace(r.Form.Get(xhttp.VersionID)) != "" {
 			apiErr := errorCodes.ToAPIErr(ErrInvalidArgument)
 			apiErr.Description = "force-delete removes every version and cannot be combined with versionId"
 			writeErrorResponse(ctx, w, apiErr, r.URL)

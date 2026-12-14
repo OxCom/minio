@@ -87,6 +87,7 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 	put("doc")
 	put("keep/a")
 	put("keep/b")
+	put("trail/a")
 
 	// A user who may delete objects and versions, but not force-delete.
 	deleter := newUser("fd-deleter", `
@@ -132,5 +133,14 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 	}
 	if n := versions("keep/"); n != 0 {
 		c.Fatalf("keep/ after root force-delete: %d versions, want 0", n)
+	}
+
+	// A name ending in "/" is not taken for a version ID: delOpts gives
+	// such names the "null" version, which is not the request's own.
+	if code := forceDelete(s.client, "trail/", ""); code != "" {
+		c.Fatalf("root force-delete of \"trail/\": got %q, want success", code)
+	}
+	if n := versions("trail/"); n != 0 {
+		c.Fatalf("trail/ after root force-delete: %d versions, want 0", n)
 	}
 }

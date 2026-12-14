@@ -240,16 +240,12 @@ func checkPreconditions(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	// If the object doesn't have a modtime (IsZero), or the modtime
-	// is obviously garbage (Unix time == 0), then ignore modtimes
-	// and don't process the If-Modified-Since header.
-	if objInfo.ModTime.IsZero() || objInfo.ModTime.Equal(time.Unix(0, 0)) {
-		return false
-	}
 
-	// Check if the part number is correct.
+	// Check if the part number is correct. This comes before the modtime
+	// check below: an object without a modtime has parts too.
 	// Part 1 is checked too when the object has parts: its numbering
-	// may start above 1. See fork/notes/158-part-number-lookup.md.
+	// may start above 1. See fork/notes/158-part-number-lookup.md and
+	// fork/notes/159-review12-regressions.md.
 	if opts.PartNumber > 1 || (opts.PartNumber == 1 && len(objInfo.Parts) > 0) {
 		partFound := false
 		for _, pi := range objInfo.Parts {
@@ -263,6 +259,13 @@ func checkPreconditions(ctx context.Context, w http.ResponseWriter, r *http.Requ
 			writeErrorResponse(ctx, w, errorCodes.ToAPIErr(ErrInvalidPartNumber), r.URL)
 			return true
 		}
+	}
+
+	// If the object doesn't have a modtime (IsZero), or the modtime
+	// is obviously garbage (Unix time == 0), then ignore modtimes
+	// and don't process the If-Modified-Since header.
+	if objInfo.ModTime.IsZero() || objInfo.ModTime.Equal(time.Unix(0, 0)) {
+		return false
 	}
 
 	// If-None-Match : Return the object only if its entity tag (ETag) is different from the

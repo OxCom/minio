@@ -811,6 +811,13 @@ func NewGetObjectReader(rs *HTTPRangeSpec, oi ObjectInfo, opts ObjectOptions, h 
 
 	if rs == nil && opts.PartNumber > 0 {
 		rs = partNumberToRangeSpec(oi, opts.PartNumber)
+		// No part has that number. The handlers refuse it before this, but
+		// not every caller does, and without a range the compressed path
+		// below would index oi.Parts by the number
+		// (fork/notes/159-review12-regressions.md).
+		if rs == nil && len(oi.Parts) > 0 && oi.Size > 0 {
+			return nil, 0, 0, errInvalidRange
+		}
 	}
 
 	_, isEncrypted := crypto.IsEncrypted(oi.UserDefined)
