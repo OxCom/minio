@@ -32,6 +32,7 @@ import (
 	"maps"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1195,6 +1196,16 @@ func (o *ObjectInfo) decryptChecksums(part int, h http.Header) (cs map[string]st
 			return nil, part > 0
 		}
 		data = decrypted
+	}
+	// The part checksums are stored in the order of o.Parts, and part
+	// numbers may have gaps (1, 3, 5): ReadCheckSums takes a position
+	// (fork/notes/160-review12-gaps.md).
+	if part > 0 && len(o.Parts) > 0 {
+		pos := slices.IndexFunc(o.Parts, func(pi ObjectPartInfo) bool { return pi.Number == part })
+		if pos < 0 {
+			return nil, true
+		}
+		part = pos + 1
 	}
 	return hash.ReadCheckSums(data, part)
 }

@@ -1167,13 +1167,21 @@ func (z *erasureServerPools) checkExpireAllVersions(ctx context.Context, bucket,
 	if err != nil {
 		return err
 	}
-	// The caller holds the write lock on object.
-	pinfo, _, err := z.getPoolInfoExistingWithOpts(ctx, bucket, object, ObjectOptions{NoLock: true})
+	// The caller holds z.NewNSLock on object (taken in pool 0).
+	pinfo, withObject, err := z.getPoolInfoExistingWithOpts(ctx, bucket, object, ObjectOptions{NoLock: true})
 	if err != nil {
 		return err
 	}
 	if isErrReadQuorum(pinfo.Err) {
 		return InsufficientWriteQuorum{}
+	}
+	// A pool that holds the object without read quorum sorts last and may
+	// hold its newest version; deletePrefix would remove it unseen
+	// (fork/notes/160-review12-gaps.md).
+	for _, p := range withObject {
+		if isErrReadQuorum(p.Err) {
+			return InsufficientWriteQuorum{}
+		}
 	}
 	oi := pinfo.ObjInfo
 	oi.Name = decodeDirObject(oi.Name)

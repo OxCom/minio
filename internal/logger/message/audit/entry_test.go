@@ -65,8 +65,8 @@ func TestToEntryRedactsCredentials(t *testing.T) {
 		},
 		{
 			name:      "STS web identity in the query",
-			target:    "/?Action=AssumeRoleWithWebIdentity&WebIdentityToken=" + nodeToken,
-			wantQuery: map[string]string{"Action": "AssumeRoleWithWebIdentity", "WebIdentityToken": "*REDACTED*"},
+			target:    "/?Action=AssumeRoleWithWebIdentity&WebIdentityToken=" + nodeToken + "&WebIdentityAccessToken=ya29.live",
+			wantQuery: map[string]string{"Action": "AssumeRoleWithWebIdentity", "WebIdentityToken": "*REDACTED*", "WebIdentityAccessToken": "*REDACTED*"},
 		},
 	}
 	for _, tc := range cases {

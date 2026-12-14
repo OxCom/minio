@@ -20,6 +20,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/xml"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +232,59 @@ func TestExpireAllVersionsRechecksLatest(t *testing.T) {
 		}
 		if n := countVersions(t, z, 0, bucket, object, v1.VersionID); n != 0 {
 			t.Errorf("version left under an expired delete marker")
+		}
+	})
+
+	// A pool that holds the object without read quorum may hold its newest
+	// version; the expiry must wait, not delete it unseen
+	// (fork/notes/160-review12-gaps.md).
+	t.Run("other pool without read quorum", func(t *testing.T) {
+		obj, dirs, err := prepareErasurePools()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer obj.Shutdown(t.Context())
+		defer removeRoots(dirs)
+		setObjectLayer(obj)
+		if err = obj.MakeBucket(t.Context(), bucket, MakeBucketOptions{VersioningEnabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		setExpireAllVersionsLC(t, bucket)
+		z := obj.(*erasureServerPools)
+		v1 := putVersion(t, func(r *PutObjReader, o ObjectOptions) (ObjectInfo, error) {
+			return z.serverPools[0].PutObject(t.Context(), bucket, object, r, o)
+		}, "del-all=true", old)
+		putVersion(t, func(r *PutObjReader, o ObjectOptions) (ObjectInfo, error) {
+			return z.serverPools[1].PutObject(t.Context(), bucket, object, r, o)
+		}, "keep=true", time.Now())
+
+		// Spoil xl.meta on drives of pool 1 until it loses read quorum;
+		// the other drives keep the newer version.
+		disks := z.serverPools[1].getHashedSet(object).getDisks()
+		var spoiled int
+		for _, d := range disks {
+			if isErrReadQuorum(func() error {
+				_, err := z.serverPools[1].GetObjectInfo(t.Context(), bucket, object, ObjectOptions{})
+				return err
+			}()) {
+				break
+			}
+			meta := filepath.Join(d.Endpoint().Path, bucket, object, xlStorageFormatFile)
+			if err := os.WriteFile(meta, []byte("spoiled"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			spoiled++
+		}
+		intact := filepath.Join(disks[len(disks)-1].Endpoint().Path, bucket, object, xlStorageFormatFile)
+
+		if err = expireAll(z, t, bucket, object); !isErrWriteQuorum(err) {
+			t.Fatalf("expire with pool 1 unreadable (%d of %d xl.meta spoiled): err = %v, want InsufficientWriteQuorum", spoiled, len(disks), err)
+		}
+		if n := countVersions(t, z, 0, bucket, object, v1.VersionID); n != 1 {
+			t.Errorf("pool 0 lost its version")
+		}
+		if _, err := os.Stat(intact); err != nil {
+			t.Errorf("pool 1 lost the newer version on its intact drives: %v", err)
 		}
 	})
 }

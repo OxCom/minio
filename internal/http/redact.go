@@ -37,14 +37,16 @@ const (
 
 // secretQueryKeys names the query parameters whose values are secrets: the
 // signature and session token of a presigned URL (V4 and V2), and the
-// password and identity tokens STS takes in the query. Lower case.
+// password and identity tokens STS takes in the query, the OAuth access
+// token of AssumeRoleWithWebIdentity included. Lower case.
 var secretQueryKeys = map[string]struct{}{
-	"x-amz-signature":      {},
-	"x-amz-security-token": {},
-	"signature":            {},
-	"ldappassword":         {},
-	"webidentitytoken":     {},
-	"token":                {},
+	"x-amz-signature":        {},
+	"x-amz-security-token":   {},
+	"signature":              {},
+	"ldappassword":           {},
+	"webidentitytoken":       {},
+	"webidentityaccesstoken": {},
+	"token":                  {},
 }
 
 // IsSecretQueryKey reports whether the value of the query parameter key is
