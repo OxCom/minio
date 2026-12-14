@@ -126,6 +126,31 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 		c.Fatalf("doc after force-delete: %d versions, want 0", n)
 	}
 
+	// The keys under "<object>/" are checked too
+	// (fork/notes/163-review12-locks.md): a Deny on "protected/*" holds
+	// against a force-delete of "protected", for a user allowed s3:*.
+	put("protected/secret")
+	scoped := newUser("fd-scoped", `
+{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::BUCKET","arn:aws:s3:::BUCKET/*"]},
+{"Effect":"Deny","Action":["s3:*"],"Resource":["arn:aws:s3:::BUCKET/protected/*"]}`)
+	if code := forceDelete(scoped, "protected", ""); code != "AccessDenied" {
+		c.Fatalf("force-delete of a prefix denied as \"protected/*\": got %q, want AccessDenied", code)
+	}
+	if n := versions("protected/"); n != 1 {
+		c.Fatalf("protected/ after a refused force-delete: %d versions, want 1", n)
+	}
+
+	// An Allow on the single key "dir" does not reach "dir/child".
+	put("dir/child")
+	single := newUser("fd-single", `
+{"Effect":"Allow","Action":["s3:DeleteObject","s3:ForceDeleteObject"],"Resource":["arn:aws:s3:::BUCKET/dir"]}`)
+	if code := forceDelete(single, "dir", ""); code != "AccessDenied" {
+		c.Fatalf("force-delete with an Allow on the single key: got %q, want AccessDenied", code)
+	}
+	if n := versions("dir/"); n != 1 {
+		c.Fatalf("dir/ after a refused force-delete: %d versions, want 1", n)
+	}
+
 	// Root (s3:*) keeps force-delete of a prefix.
 	if code := forceDelete(s.client, "keep", ""); code != "" {
 		c.Fatalf("root force-delete: got %q, want success", code)

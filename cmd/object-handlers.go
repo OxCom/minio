@@ -2763,6 +2763,20 @@ func (api objectAPIHandlers) DeleteObjectHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	// The keys under "<object>/" go too, so both permissions are also
+	// checked on the resource "<object>/*": a Deny on "<object>/*", or an
+	// Allow on the single key only, refuses the force-delete. Not on
+	// "<object>/": the policy matcher cleans it back to "<object>"
+	// (fork/notes/163-review12-locks.md).
+	if opts.DeletePrefix && !strings.HasSuffix(object, SlashSeparator) {
+		for _, action := range []policy.Action{policy.DeleteObjectAction, policy.ForceDeleteObjectAction} {
+			if s3Error := checkRequestAuthType(ctx, r, action, bucket, object+SlashSeparator+"*"); s3Error != ErrNone {
+				writeErrorResponse(ctx, w, errorCodes.ToAPIErr(s3Error), r.URL)
+				return
+			}
+		}
+	}
+
 	rcfg, _ := globalBucketObjectLockSys.Get(bucket)
 	if rcfg.LockEnabled && opts.DeletePrefix {
 		apiErr := toAPIError(ctx, errInvalidArgument)
