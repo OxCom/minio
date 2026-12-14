@@ -214,6 +214,32 @@ func (s *TestSuiteIAM) TestObjectForceDelete(c *check) {
 		c.Fatalf("after root force-delete of \"exact/\": exact has %d versions (want 0), exact/child there %v (want false)", n, childThere())
 	}
 
+	// Without an object "pre", a force-delete of "pre/" removes the keys
+	// under it only, and an Allow on "pre/*" is enough. An object under a
+	// delete marker is still there: "marked/" stays refused
+	// (fork/notes/172-force-delete-prefix-only.md).
+	put("pre/a")
+	put("pre/b")
+	put("marked")
+	if err := s.client.RemoveObject(ctx, bucket, "marked", minio.RemoveObjectOptions{}); err != nil {
+		c.Fatalf("delete marker on marked: %v", err)
+	}
+	put("marked/a")
+	prefixScope := newUser("fd-prefix-scope", `
+{"Effect":"Allow","Action":["s3:DeleteObject","s3:ForceDeleteObject"],"Resource":["arn:aws:s3:::BUCKET/pre/*","arn:aws:s3:::BUCKET/marked/*"]}`)
+	if code := forceDelete(prefixScope, "pre/", ""); code != "" {
+		c.Fatalf("force-delete of \"pre/\" with an Allow on \"pre/*\" and no object \"pre\": got %q, want success", code)
+	}
+	if n := versions("pre/"); n != 0 {
+		c.Fatalf("pre/ after force-delete: %d versions, want 0", n)
+	}
+	if code := forceDelete(prefixScope, "marked/", ""); code != "AccessDenied" {
+		c.Fatalf("force-delete of \"marked/\" with \"marked\" under a delete marker: got %q, want AccessDenied", code)
+	}
+	if n := keyVersions("marked"); n != 2 {
+		c.Fatalf("marked after a refused force-delete: %d versions, want 2 (a version and its delete marker)", n)
+	}
+
 	// Root (s3:*) keeps force-delete of a prefix.
 	if code := forceDelete(s.client, "keep", ""); code != "" {
 		c.Fatalf("root force-delete: got %q, want success", code)
