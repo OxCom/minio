@@ -49,8 +49,12 @@ Pull and run the latest `aursu/minio` container image (`linux/amd64`, built from
 ```sh
 docker run -p 9000:9000 -p 9001:9001 \
   -v /mnt/data:/data \
+  -e MINIO_ROOT_USER=minioadmin \
+  -e MINIO_ROOT_PASSWORD=minioadmin \
   ghcr.io/aursu/minio:latest server /data --console-address :9001
 ```
+
+From `aursu.16` on, the image does not start without root credentials: set `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`, or mount the files `/run/secrets/access_key` and `/run/secrets/secret_key`. Choose your own values for anything but a local test.
 
 Pin a specific release tag (`ghcr.io/aursu/minio:RELEASE.<time>.aursu.<N>`, the tag of a [release](https://github.com/aursu/minio/releases)) in production deployments instead of `:latest`.
 

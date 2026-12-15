@@ -14,8 +14,8 @@
 # MC_COMMIT together, e.g. RELEASE.2021-03-12T03-36-59Z / 501b7914...
 set -euo pipefail
 
-readonly DEFAULT_RELEASE_TAG="RELEASE.2026-12-11T18-12-32Z.aursu.8"
-readonly DEFAULT_COMMIT="0cb64b14f0b7b26d661d41deb4f3bd42949b2d90"
+readonly DEFAULT_RELEASE_TAG="RELEASE.2026-12-15T01-27-25Z.aursu.9"
+readonly DEFAULT_COMMIT="fb598dfc14077cb8c117cae15da62fd75f59121d"
 
 MC_GIT_URL="${MC_GIT_URL:-https://github.com/aursu/mc}"
 MC_RELEASE_TAG="${MC_RELEASE_TAG:-}"

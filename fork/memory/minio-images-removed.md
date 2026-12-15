@@ -62,10 +62,12 @@ binaries), digest `sha256:5af95936…`. aursu.5
 inspect` without `SHELL`, madmin-go and msgp as the server's), digest
 `sha256:6ae4a2f1…`. aursu.7 `RELEASE.2026-12-10T01-45-37Z.aursu.7` (the
 version flags take no command; `-vv`, `-vvv`, `--copyright` need no
-writable home), digest `sha256:fc76f42c…`. Current:
+writable home), digest `sha256:fc76f42c…`. aursu.8
 `RELEASE.2026-12-11T18-12-32Z.aursu.8` (Go 1.27.5, x/net v0.64.0),
-digest `sha256:cd01a3c6…`. Use them where a
+digest `sha256:cd01a3c6…`. Current: `RELEASE.2026-12-15T01-27-25Z.aursu.9`
+(`minio/pkg` replaced by `aursu/minio-pkg`, so mc parses
+`s3:ForceDeleteObject`), digest `sha256:e49a9f5c…`. Use them where a
 released `mc` image is needed; `buildscripts/install-mc.sh` pins the same
-release (notes 69, 72, 75, 81, 101, 124, 130, 139). The server binary links mc's code from the same commit (note 75).
+release (notes 69, 72, 75, 81, 101, 124, 130, 139, 174). The server binary links mc's code from the same commit (note 75).
 
 Related: [[aistor-not-usable]], [[console-source-go-proxy]].

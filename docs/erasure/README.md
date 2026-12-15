@@ -59,6 +59,8 @@ podman run \
   -v /mnt/data6:/data6 \
   -v /mnt/data7:/data7 \
   -v /mnt/data8:/data8 \
+  -e "MINIO_ROOT_USER=minioadmin" \
+  -e "MINIO_ROOT_PASSWORD=minioadmin" \
   ghcr.io/aursu/minio server /data{1...8} --console-address ":9001"
 ```
 
