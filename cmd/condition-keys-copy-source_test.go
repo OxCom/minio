@@ -180,11 +180,11 @@ func testCopyFromReservedBuckets(obj ObjectLayer, instanceType, bucketName strin
 			{"UploadPartCopy", getCopyObjectPartURL("", bucketName, "copied-part", upload.UploadID, "1")},
 		} {
 			req, err := newTestSignedRequestV4(http.MethodPut, target.url, 0, nil,
-				credentials.AccessKey, credentials.SecretKey, nil)
+				credentials.AccessKey, credentials.SecretKey,
+				map[string]string{xhttp.AmzCopySource: url.QueryEscape(source)})
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set(xhttp.AmzCopySource, url.QueryEscape(source))
 			rec := httptest.NewRecorder()
 			apiRouter.ServeHTTP(rec, req)
 			if rec.Code != http.StatusForbidden || !bytes.Contains(rec.Body.Bytes(), []byte("AllAccessDisabled")) {
@@ -208,11 +208,11 @@ func testCopyFromReservedBuckets(obj ObjectLayer, instanceType, bucketName strin
 		t.Fatal(err)
 	}
 	req, err := newTestSignedRequestV4(http.MethodPut, getCopyObjectPartURL("", bucketName, "copied-part", upload.UploadID, "1"),
-		0, nil, credentials.AccessKey, credentials.SecretKey, nil)
+		0, nil, credentials.AccessKey, credentials.SecretKey,
+		map[string]string{xhttp.AmzCopySource: url.QueryEscape(SlashSeparator + bucketName + SlashSeparator + "plain")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(xhttp.AmzCopySource, url.QueryEscape(SlashSeparator+bucketName+SlashSeparator+"plain"))
 	rec := httptest.NewRecorder()
 	apiRouter.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("CopyPartResult")) {

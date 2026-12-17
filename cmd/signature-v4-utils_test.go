@@ -363,58 +363,61 @@ func TestGetContentSha256Cksum(t *testing.T) {
 	}
 }
 
-// Test TestCheckMetaHeaders tests the logic of checkMetaHeaders() function
-func TestCheckMetaHeaders(t *testing.T) {
-	signedHeadersMap := map[string][]string{
-		"X-Amz-Meta-Test":      {"test"},
-		"X-Amz-Meta-Extension": {"png"},
-		"X-Amz-Meta-Name":      {"imagepng"},
+// TestCheckUnsignedHeaders: every x-amz-* header of a request must be
+// named in its signed headers; other headers and X-Amz-Content-Sha256 need
+// not be.
+func TestCheckUnsignedHeaders(t *testing.T) {
+	signed := http.Header{
+		"Host":              {"localhost:9000"},
+		"X-Amz-Date":        {"20261217T000000Z"},
+		"X-Amz-Meta-Test":   {"test"},
+		"X-Amz-Copy-Source": {"/bucket/object"},
 	}
-	expectedMetaTest := "test"
-	expectedMetaExtension := "png"
-	expectedMetaName := "imagepng"
-	r, err := http.NewRequest(http.MethodPut, "http://play.min.io:9000", nil)
+	testCases := []struct {
+		name    string
+		headers http.Header
+		want    APIErrorCode
+	}{
+		{"no x-amz headers", http.Header{"Content-Type": {"text/plain"}}, ErrNone},
+		{"signed x-amz headers", http.Header{
+			"X-Amz-Date":        {"20261217T000000Z"},
+			"X-Amz-Meta-Test":   {"test"},
+			"X-Amz-Copy-Source": {"/bucket/object"},
+		}, ErrNone},
+		{"signed header with a second value", http.Header{"X-Amz-Copy-Source": {"/bucket/object", "/bucket/other"}}, ErrNone},
+		{"unsigned payload hash", http.Header{xhttp.AmzContentSha256: {unsignedPayload}}, ErrNone},
+		{"unsigned payload hash, lower case", http.Header{"x-amz-content-sha256": {unsignedPayload}}, ErrNone},
+		{"unsigned non-amz headers", http.Header{"Content-Md5": {"x"}, "X-Minio-Extract": {"true"}, "Range": {"bytes=0-1"}}, ErrNone},
+		{"unsigned metadata", http.Header{"X-Amz-Meta-Clone": {"fail"}}, ErrUnsignedHeaders},
+		{"unsigned copy source range", http.Header{xhttp.AmzCopySourceRange: {"bytes=0-1"}}, ErrUnsignedHeaders},
+		{"unsigned tagging", http.Header{xhttp.AmzObjectTagging: {"a=b"}}, ErrUnsignedHeaders},
+		{"unsigned metadata directive", http.Header{xhttp.AmzMetadataDirective: {"REPLACE"}}, ErrUnsignedHeaders},
+		{"unsigned storage class", http.Header{xhttp.AmzStorageClass: {"REDUCED_REDUNDANCY"}}, ErrUnsignedHeaders},
+		{"unsigned object lock mode", http.Header{xhttp.AmzObjectLockMode: {"COMPLIANCE"}}, ErrUnsignedHeaders},
+		{"unsigned encryption", http.Header{xhttp.AmzServerSideEncryption: {xhttp.AmzEncryptionAES}}, ErrUnsignedHeaders},
+		{"unsigned security token", http.Header{xhttp.AmzSecurityToken: {"token"}}, ErrUnsignedHeaders},
+		{"unsigned header in lower case", http.Header{"x-amz-tagging": {"a=b"}}, ErrUnsignedHeaders},
+		{"unsigned header with an empty value", http.Header{"X-Amz-Tagging": {""}}, ErrUnsignedHeaders},
+	}
+	for _, tc := range testCases {
+		r, err := http.NewRequest(http.MethodPut, "http://localhost:9000/bucket/object", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header = tc.headers
+		if got := checkUnsignedHeaders(signed, r); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, niceError(got), niceError(tc.want))
+		}
+	}
+
+	// Without a copy source in the signed headers, the copy source of the
+	// reported attack is refused.
+	r, err := http.NewRequest(http.MethodPut, "http://localhost:9000/bucket/object", nil)
 	if err != nil {
-		t.Fatal("Unable to create http.Request :", err)
+		t.Fatal(err)
 	}
-
-	// Creating input http header.
-	inputHeader := r.Header
-	inputHeader.Set("X-Amz-Meta-Test", expectedMetaTest)
-	inputHeader.Set("X-Amz-Meta-Extension", expectedMetaExtension)
-	inputHeader.Set("X-Amz-Meta-Name", expectedMetaName)
-	// calling the function being tested.
-	errCode := checkMetaHeaders(signedHeadersMap, r)
-	if errCode != ErrNone {
-		t.Fatalf("Expected the APIErrorCode to be %d, but got %d", ErrNone, errCode)
-	}
-
-	// Add new metadata in inputHeader
-	inputHeader.Set("X-Amz-Meta-Clone", "fail")
-	// calling the function being tested.
-	errCode = checkMetaHeaders(signedHeadersMap, r)
-	if errCode != ErrUnsignedHeaders {
-		t.Fatalf("Expected the APIErrorCode to be %d, but got %d", ErrUnsignedHeaders, errCode)
-	}
-
-	// Delete extra metadata from header to don't affect other test
-	inputHeader.Del("X-Amz-Meta-Clone")
-	// calling the function being tested.
-	errCode = checkMetaHeaders(signedHeadersMap, r)
-	if errCode != ErrNone {
-		t.Fatalf("Expected the APIErrorCode to be %d, but got %d", ErrNone, errCode)
-	}
-
-	// Creating input url values
-	r, err = http.NewRequest(http.MethodPut, "http://play.min.io:9000?x-amz-meta-test=test&x-amz-meta-extension=png&x-amz-meta-name=imagepng", nil)
-	if err != nil {
-		t.Fatal("Unable to create http.Request :", err)
-	}
-
-	r.ParseForm()
-	// calling the function being tested.
-	errCode = checkMetaHeaders(signedHeadersMap, r)
-	if errCode != ErrNone {
-		t.Fatalf("Expected the APIErrorCode to be %d, but got %d", ErrNone, errCode)
+	r.Header.Set(xhttp.AmzCopySource, "/bucket/victim")
+	if got := checkUnsignedHeaders(http.Header{"Host": {"localhost:9000"}}, r); got != ErrUnsignedHeaders {
+		t.Errorf("copy source on a host-only signature: got %s", niceError(got))
 	}
 }

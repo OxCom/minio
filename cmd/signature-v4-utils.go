@@ -264,17 +264,31 @@ func signV4TrimAll(input string) string {
 	return strings.Join(strings.Fields(input), " ")
 }
 
-// checkMetaHeaders will check if the metadata from header/url is the same with the one from signed headers
-func checkMetaHeaders(signedHeadersMap http.Header, r *http.Request) APIErrorCode {
-	// check values from http header
-	for k, val := range r.Header {
-		if stringsHasPrefixFold(k, "X-Amz-Meta-") {
-			if signedHeadersMap.Get(k) == val[0] {
-				continue
-			}
+// checkUnsignedHeaders refuses a request that carries an x-amz-* header
+// its signature does not cover, as AWS S3 does. Such a header can change
+// what a signed request does: an x-amz-copy-source added to a presigned PUT
+// turns the upload into a server-side copy of any object the signer can
+// read. signedHeaders is the map extractSignedHeaders built from the
+// request's signed-headers list; a header counts as signed when its name
+// is in that list, whatever its values (extractSignedHeaders took them from
+// the request, so they are the values the signature covers).
+//
+// X-Amz-Content-Sha256 is exempt. Its value is the payload hash that goes
+// into the canonical request on every path (getContentSha256Cksum), so a
+// changed value fails the signature anyway. Clients, and this package's
+// own tests, send it unsigned beside presigned URLs.
+func checkUnsignedHeaders(signedHeaders http.Header, r *http.Request) APIErrorCode {
+	for k := range r.Header {
+		if !stringsHasPrefixFold(k, "X-Amz-") {
+			continue
+		}
+		key := http.CanonicalHeaderKey(k)
+		if key == xhttp.AmzContentSha256 {
+			continue
+		}
+		if _, ok := signedHeaders[key]; !ok {
 			return ErrUnsignedHeaders
 		}
 	}
-
 	return ErrNone
 }
