@@ -229,10 +229,10 @@ func doesPresignedSignatureMatch(hashedPayload string, r *http.Request, region s
 		return errCode
 	}
 
-	// Check if the metadata headers are equal with signedheaders
-	errMetaCode := checkMetaHeaders(extractedSignedHeaders, r)
-	if errMetaCode != ErrNone {
-		return errMetaCode
+	// Every x-amz-* header must be signed: the URL signs only what is in
+	// X-Amz-SignedHeaders, usually just host.
+	if errCode := checkUnsignedHeaders(extractedSignedHeaders, r); errCode != ErrNone {
+		return errCode
 	}
 
 	// If the host which signed the request is slightly ahead in time (by less than globalMaxSkewTime) the
@@ -401,6 +401,12 @@ func doesSignatureMatch(hashedPayload string, r *http.Request, region string, st
 	// Verify if signature match.
 	if !compareSignatureV4(newSignature, signV4Values.Signature) {
 		return ErrSignatureDoesNotMatch
+	}
+
+	// Every x-amz-* header must be signed: a signed request replayed with
+	// an added header must not do something else.
+	if errCode := checkUnsignedHeaders(extractedSignedHeaders, r); errCode != ErrNone {
+		return errCode
 	}
 
 	// Return error none.

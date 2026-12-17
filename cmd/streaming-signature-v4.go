@@ -171,6 +171,11 @@ func calculateSeedSignature(r *http.Request, trailers bool) (cred auth.Credentia
 		return cred, "", "", time.Time{}, ErrSignatureDoesNotMatch
 	}
 
+	// Every x-amz-* header must be signed, as in doesSignatureMatch.
+	if errCode := checkUnsignedHeaders(extractedSignedHeaders, r); errCode != ErrNone {
+		return cred, "", "", time.Time{}, errCode
+	}
+
 	// Return calculated signature.
 	return cred, newSignature, region, date, ErrNone
 }
