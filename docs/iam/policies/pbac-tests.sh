@@ -12,9 +12,23 @@ buildscripts/install-mc.sh "$(go env GOPATH)/bin/mc" || exit 1
 cp -a "$(go env GOPATH)/bin/mc" ./mc
 
 if [ ! -f ./kes ]; then
-	wget --quiet -O kes https://github.com/minio/kes/releases/latest/download/kes-linux-amd64 &&
-		chmod +x kes
+	buildscripts/install-kes.sh ./kes || exit 1
 fi
+
+# "mc ready" has no limit of its own: when the server dies at start (a KES
+# that did not come up gives "Failed to connect to KMS"), it polled until the
+# job's timeout. A healthy start takes seconds, so the wait stops at 120 and
+# the KES log and the server logs given after the alias are printed
+# (fork/notes/176-kes-from-fork.md).
+wait_ready() {
+	local alias="$1"
+	shift
+	if ! timeout 120 mc ready "$alias"; then
+		echo "cluster '$alias' not ready within 120s, logs follow"
+		tail -n 50 kes-server.log "$@"
+		exit 1
+	fi
+}
 
 if ! openssl version &>/dev/null; then
 	apt install openssl || sudo apt install opensssl
@@ -37,7 +51,7 @@ export MC_HOST_myminio="http://minioadmin:minioadmin@localhost:9000/"
 (minio server http://localhost:9000/tmp/xl/{1...10}/disk{0...1} 2>&1 >/dev/null) &
 pid=$!
 
-mc ready myminio
+wait_ready myminio
 
 mc admin user add myminio/ minio123 minio123
 
