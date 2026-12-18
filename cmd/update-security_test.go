@@ -48,10 +48,10 @@ const (
 	testOpID2  = "ffeeddccbbaa99887766554433221100"
 )
 
-// resetStagedUpdateState drops the staged record and the cancelled operations.
+// resetStagedUpdateState drops the staged record and the canceled operations.
 func resetStagedUpdateState() {
 	staged.mu.Lock()
-	staged.s, staged.cancelled = nil, nil
+	staged.s, staged.canceled = nil, nil
 	staged.mu.Unlock()
 }
 

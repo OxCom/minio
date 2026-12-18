@@ -89,8 +89,8 @@ func TestConsoleSessionKeyNotFromDeploymentID(t *testing.T) {
 		t.Fatal("token does not round trip under the new key")
 	}
 	// Legacy key: passphrase = salt = deployment ID.
-	os.Setenv("CONSOLE_PBKDF_PASSPHRASE", dep)
-	os.Setenv("CONSOLE_PBKDF_SALT", dep)
+	t.Setenv("CONSOLE_PBKDF_PASSPHRASE", dep)
+	t.Setenv("CONSOLE_PBKDF_SALT", dep)
 	if consoleTokenValid(tok) {
 		t.Fatal("token decrypts under the legacy key")
 	}
@@ -183,8 +183,8 @@ func TestConsoleKeyRequiresSecretAndDeploymentID(t *testing.T) {
 
 func TestConsoleStaleEnvOverwritten(t *testing.T) {
 	setConsoleTestState(t, "rootuser", "synthetic-secret-1", "dep-id-0001")
-	os.Setenv("CONSOLE_PBKDF_PASSPHRASE", " stale ")
-	os.Setenv("CONSOLE_PBKDF_SALT", "\t")
+	t.Setenv("CONSOLE_PBKDF_PASSPHRASE", " stale ")
+	t.Setenv("CONSOLE_PBKDF_SALT", "\t")
 	if err := minioConfigToConsoleFeatures(); err != nil {
 		t.Fatal(err)
 	}

@@ -399,7 +399,7 @@ func TestAbortBinaryPeerHandler(t *testing.T) {
 	})
 
 	t.Run("a record of another operation survives", func(t *testing.T) {
-		resetStagedUpdateState() // the previous case cancelled testOpID
+		resetStagedUpdateState() // the previous case canceled testOpID
 		e.stageGood(bin)
 		if rec := abortReq(url.Values{peerRESTOpID: {testOpID2}}); rec.Code != http.StatusOK {
 			t.Fatalf("abort: %d %q", rec.Code, rec.Body.String())
@@ -513,7 +513,7 @@ type unstablePeer struct {
 }
 
 func (u *unstablePeer) String() string {
-	return u.stubUpdatePeer.name + "#" + strconv.FormatInt(u.calls.Add(1), 10)
+	return u.name + "#" + strconv.FormatInt(u.calls.Add(1), 10)
 }
 
 func TestApplyUpdateV1CommitErrorNeverFallsThrough(t *testing.T) {

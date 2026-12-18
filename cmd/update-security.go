@@ -134,7 +134,7 @@ func tryLockAdminUpdate() (unlock func(), ok bool) {
 // fails the whole list, so a typo never silently widens or narrows it.
 func updateMirrorPrefixes() ([]*url.URL, error) {
 	// The literal process environment: minio-pkg's env.Get resolves an
-	// "env://" value by an HTTP request, and honours env.SetEnvOff during
+	// "env://" value by an HTTP request, and honors env.SetEnvOff during
 	// config validation. Neither belongs on a source allowlist.
 	raw, _ := os.LookupEnv(envUpdateMirrorURLs)
 	if strings.HasPrefix(strings.TrimSpace(raw), "env://") {
@@ -370,14 +370,14 @@ type stagedUpdate struct {
 	at       time.Time
 }
 
-const maxCancelledUpdateOps = 1024
+const maxCanceledUpdateOps = 1024
 
-// staged guards the staged record and the cancelled operations with one lock,
+// staged guards the staged record and the canceled operations with one lock,
 // so a verification cannot publish its record after its abort.
 var staged struct {
-	mu        sync.Mutex
-	s         *stagedUpdate
-	cancelled map[string]time.Time
+	mu       sync.Mutex
+	s        *stagedUpdate
+	canceled map[string]time.Time
 }
 
 // newUpdateOpID returns a random identifier for one admin update operation.
@@ -415,7 +415,7 @@ func clearStagedUpdateOf(opID string) {
 }
 
 // abortStagedUpdate drops the record staged by operation opID, if that is the
-// staged one, and marks opID cancelled so a verification of it still in
+// staged one, and marks opID canceled so a verification of it still in
 // flight does not publish its record afterwards. A record of another
 // operation is left alone.
 func abortStagedUpdate(opID string) {
@@ -425,31 +425,31 @@ func abortStagedUpdate(opID string) {
 		staged.s = nil
 	}
 	now := updateNow()
-	if staged.cancelled == nil {
-		staged.cancelled = make(map[string]time.Time)
+	if staged.canceled == nil {
+		staged.canceled = make(map[string]time.Time)
 	}
-	for id, at := range staged.cancelled {
+	for id, at := range staged.canceled {
 		if now.Sub(at) > 2*stagedUpdateTTL {
-			delete(staged.cancelled, id)
+			delete(staged.canceled, id)
 		}
 	}
-	if len(staged.cancelled) >= maxCancelledUpdateOps {
+	if len(staged.canceled) >= maxCanceledUpdateOps {
 		var oldest string
 		var oldestAt time.Time
-		for id, at := range staged.cancelled {
+		for id, at := range staged.canceled {
 			if oldest == "" || at.Before(oldestAt) {
 				oldest, oldestAt = id, at
 			}
 		}
-		delete(staged.cancelled, oldest)
+		delete(staged.canceled, oldest)
 	}
-	staged.cancelled[opID] = now
+	staged.canceled[opID] = now
 }
 
-func updateOpCancelled(opID string) bool {
+func updateOpCanceled(opID string) bool {
 	staged.mu.Lock()
 	defer staged.mu.Unlock()
-	_, ok := staged.cancelled[opID]
+	_, ok := staged.canceled[opID]
 	return ok
 }
 
@@ -457,7 +457,7 @@ func updateOpCancelled(opID string) bool {
 func publishStagedUpdate(s *stagedUpdate) error {
 	staged.mu.Lock()
 	defer staged.mu.Unlock()
-	if _, ok := staged.cancelled[s.opID]; ok {
+	if _, ok := staged.canceled[s.opID]; ok {
 		return errors.New("update operation was aborted")
 	}
 	staged.s = s

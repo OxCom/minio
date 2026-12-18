@@ -631,7 +631,7 @@ func verifyBinary(opID string, u *url.URL, sha256Sum []byte, releaseInfo, mode s
 	if globalInplaceUpdateDisabled {
 		return updateDisabledError()
 	}
-	if updateOpCancelled(opID) {
+	if updateOpCanceled(opID) {
 		return errors.New("update operation was aborted")
 	}
 
